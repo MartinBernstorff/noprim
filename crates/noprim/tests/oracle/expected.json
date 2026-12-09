@@ -1,0 +1,1903 @@
+{
+ "rules": [
+  {
+   "code": "NOPRIM001",
+   "name": "primitive-parameter",
+   "example": "def send(to: str) -> None",
+   "in_preset": "core"
+  },
+  {
+   "code": "NOPRIM002",
+   "name": "primitive-return",
+   "example": "def total() -> int",
+   "in_preset": "core"
+  },
+  {
+   "code": "NOPRIM003",
+   "name": "primitive-attribute",
+   "example": "class Order: id: str",
+   "in_preset": "core"
+  },
+  {
+   "code": "NOPRIM004",
+   "name": "top-type-parameter",
+   "example": "def send(to: Any) -> None",
+   "in_preset": "all"
+  },
+  {
+   "code": "NOPRIM005",
+   "name": "top-type-return",
+   "example": "def payload() -> Any",
+   "in_preset": "all"
+  },
+  {
+   "code": "NOPRIM006",
+   "name": "top-type-attribute",
+   "example": "class Order: meta: Any",
+   "in_preset": "all"
+  },
+  {
+   "code": "NOPRIM007",
+   "name": "predicate-return",
+   "example": "def is_ready() -> bool",
+   "in_preset": null
+  }
+ ],
+ "files": {
+  "formfeed.py": {
+   "error": null,
+   "sites": [
+    {
+     "line": 6,
+     "column": 9,
+     "surface": "attribute",
+     "qualname": "A.y",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "A"
+     ]
+    },
+    {
+     "line": 7,
+     "column": 8,
+     "surface": "attribute",
+     "qualname": "A.z",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "A"
+     ]
+    },
+    {
+     "line": 10,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "A.m.q",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "A"
+     ]
+    },
+    {
+     "line": 10,
+     "column": 28,
+     "surface": "return",
+     "qualname": "A.m",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": [
+      "A"
+     ]
+    }
+   ],
+   "reported": [],
+   "suppressed": [
+    {
+     "code": "NOPRIM003",
+     "line": 6,
+     "column": 9,
+     "surface": "attribute",
+     "qualname": "A.y",
+     "annotation": "int",
+     "owner": "author",
+     "message": "attribute \"y\" is annotated \"int\"",
+     "reason": "file-comment"
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 7,
+     "column": 8,
+     "surface": "attribute",
+     "qualname": "A.z",
+     "annotation": "str",
+     "owner": "author",
+     "message": "attribute \"z\" is annotated \"str\"",
+     "reason": "file-comment"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 10,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "A.m.q",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"q\" is annotated \"int\"",
+     "reason": "comment"
+    }
+   ],
+   "comments": [
+    [
+     1,
+     "# noprim: ignore-file[NOPRIM003]"
+    ],
+    [
+     4,
+     "# noprim: ignore"
+    ],
+    [
+     6,
+     "# noprim: ignore[NOPRIM003]"
+    ],
+    [
+     10,
+     "# noprim: ignore"
+    ]
+   ],
+   "first_code_line": 3
+  },
+  "only_comments.py": {
+   "error": null,
+   "sites": [],
+   "reported": [],
+   "suppressed": [],
+   "comments": [
+    [
+     1,
+     "# indented comment"
+    ],
+    [
+     2,
+     "# noprim: ignore-file"
+    ],
+    [
+     3,
+     "# noprim: ignore-file[NOPRIM001]"
+    ]
+   ],
+   "first_code_line": null
+  },
+  "test_frameworks.py": {
+   "error": null,
+   "sites": [
+    {
+     "line": 9,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "test_walks.tmp_path",
+     "annotation": "Path",
+     "names": [
+      "Path"
+     ],
+     "owner": "pytest",
+     "enclosing_classes": []
+    },
+    {
+     "line": 9,
+     "column": 42,
+     "surface": "parameter",
+     "qualname": "test_walks.expected",
+     "annotation": "list[str]",
+     "names": [
+      "str"
+     ],
+     "owner": "pytest",
+     "enclosing_classes": []
+    },
+    {
+     "line": 9,
+     "column": 56,
+     "surface": "return",
+     "qualname": "test_walks",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 13,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "repo.tmp_path",
+     "annotation": "Path",
+     "names": [
+      "Path"
+     ],
+     "owner": "pytest",
+     "enclosing_classes": []
+    },
+    {
+     "line": 13,
+     "column": 29,
+     "surface": "return",
+     "qualname": "repo",
+     "annotation": "Any",
+     "names": [
+      "Any"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 16,
+     "column": 21,
+     "surface": "parameter",
+     "qualname": "_helper.source",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 16,
+     "column": 29,
+     "surface": "return",
+     "qualname": "_helper",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 20,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "ship.force",
+     "annotation": "bool",
+     "names": [
+      "bool"
+     ],
+     "owner": "typer",
+     "enclosing_classes": []
+    },
+    {
+     "line": 20,
+     "column": 37,
+     "surface": "parameter",
+     "qualname": "ship.name",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "typer",
+     "enclosing_classes": []
+    },
+    {
+     "line": 20,
+     "column": 53,
+     "surface": "parameter",
+     "qualname": "ship.flag",
+     "annotation": "Annotated[bool, typer.Option()]",
+     "names": [
+      "bool"
+     ],
+     "owner": "typer",
+     "enclosing_classes": []
+    },
+    {
+     "line": 20,
+     "column": 97,
+     "surface": "return",
+     "qualname": "ship",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 21,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "ship.inner.raw",
+     "annotation": "bool",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 21,
+     "column": 29,
+     "surface": "return",
+     "qualname": "ship.inner",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 25,
+     "column": 18,
+     "surface": "parameter",
+     "qualname": "cli.verbose",
+     "annotation": "bool | None",
+     "names": [
+      "bool"
+     ],
+     "owner": "typer",
+     "enclosing_classes": []
+    },
+    {
+     "line": 25,
+     "column": 41,
+     "surface": "return",
+     "qualname": "cli",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 29,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "bare.force",
+     "annotation": "bool",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 29,
+     "column": 26,
+     "surface": "return",
+     "qualname": "bare",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 33,
+     "column": 18,
+     "surface": "parameter",
+     "qualname": "no_call.env",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "typer",
+     "enclosing_classes": []
+    },
+    {
+     "line": 33,
+     "column": 26,
+     "surface": "return",
+     "qualname": "no_call",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 36,
+     "column": 23,
+     "surface": "parameter",
+     "qualname": "test_walks.other",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "pytest",
+     "enclosing_classes": []
+    },
+    {
+     "line": 36,
+     "column": 31,
+     "surface": "return",
+     "qualname": "test_walks",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    }
+   ],
+   "reported": [
+    {
+     "code": "NOPRIM001",
+     "line": 16,
+     "column": 21,
+     "surface": "parameter",
+     "qualname": "_helper.source",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"source\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 20,
+     "column": 37,
+     "surface": "parameter",
+     "qualname": "ship.name",
+     "annotation": "str",
+     "owner": "typer",
+     "message": "parameter \"name\" is annotated \"str\"; Typer renders an enum.Enum natively, and typer.Option(parser=...) takes any type"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 21,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "ship.inner.raw",
+     "annotation": "bool",
+     "owner": "author",
+     "message": "parameter \"raw\" is annotated \"bool\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 25,
+     "column": 41,
+     "surface": "return",
+     "qualname": "cli",
+     "annotation": "str",
+     "owner": "author",
+     "message": "return type is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 29,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "bare.force",
+     "annotation": "bool",
+     "owner": "author",
+     "message": "parameter \"force\" is annotated \"bool\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 33,
+     "column": 18,
+     "surface": "parameter",
+     "qualname": "no_call.env",
+     "annotation": "str",
+     "owner": "typer",
+     "message": "parameter \"env\" is annotated \"str\"; Typer renders an enum.Enum natively, and typer.Option(parser=...) takes any type"
+    }
+   ],
+   "suppressed": [
+    {
+     "code": "NOPRIM001",
+     "line": 9,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "test_walks.tmp_path",
+     "annotation": "Path",
+     "owner": "pytest",
+     "message": "parameter \"tmp_path\" is annotated \"Path\"",
+     "reason": "pytest"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 9,
+     "column": 42,
+     "surface": "parameter",
+     "qualname": "test_walks.expected",
+     "annotation": "list[str]",
+     "owner": "pytest",
+     "message": "parameter \"expected\" is annotated \"list[str]\"",
+     "reason": "pytest"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 13,
+     "column": 20,
+     "surface": "parameter",
+     "qualname": "repo.tmp_path",
+     "annotation": "Path",
+     "owner": "pytest",
+     "message": "parameter \"tmp_path\" is annotated \"Path\"",
+     "reason": "pytest"
+    },
+    {
+     "code": "NOPRIM005",
+     "line": 13,
+     "column": 29,
+     "surface": "return",
+     "qualname": "repo",
+     "annotation": "Any",
+     "owner": "author",
+     "message": "return type is annotated \"Any\"",
+     "reason": "file-comment"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 20,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "ship.force",
+     "annotation": "bool",
+     "owner": "typer",
+     "message": "parameter \"force\" is annotated \"bool\"",
+     "reason": "typer"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 20,
+     "column": 53,
+     "surface": "parameter",
+     "qualname": "ship.flag",
+     "annotation": "Annotated[bool, typer.Option()]",
+     "owner": "typer",
+     "message": "parameter \"flag\" is annotated \"Annotated[bool, typer.Option()]\"",
+     "reason": "typer"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 25,
+     "column": 18,
+     "surface": "parameter",
+     "qualname": "cli.verbose",
+     "annotation": "bool | None",
+     "owner": "typer",
+     "message": "parameter \"verbose\" is annotated \"bool | None\"",
+     "reason": "typer"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 36,
+     "column": 23,
+     "surface": "parameter",
+     "qualname": "test_walks.other",
+     "annotation": "int",
+     "owner": "pytest",
+     "message": "parameter \"other\" is annotated \"int\"",
+     "reason": "pytest"
+    }
+   ],
+   "comments": [
+    [
+     3,
+     "# leading comment after blank lines"
+    ],
+    [
+     4,
+     "# noprim: ignore-file[NOPRIM005]"
+    ],
+    [
+     37,
+     "# noprim: ignore-file"
+    ]
+   ],
+   "first_code_line": 6
+  },
+  "walk.py": {
+   "error": null,
+   "sites": [
+    {
+     "line": 7,
+     "column": 14,
+     "surface": "parameter",
+     "qualname": "plain.a",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 7,
+     "column": 25,
+     "surface": "parameter",
+     "qualname": "plain.b",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 7,
+     "column": 47,
+     "surface": "parameter",
+     "qualname": "plain.c",
+     "annotation": "float",
+     "names": [
+      "float"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 7,
+     "column": 37,
+     "surface": "parameter",
+     "qualname": "plain.args",
+     "annotation": "bytes",
+     "names": [
+      "bytes"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 7,
+     "column": 64,
+     "surface": "parameter",
+     "qualname": "plain.kwargs",
+     "annotation": "dict[str, Any]",
+     "names": [
+      "Any",
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 7,
+     "column": 83,
+     "surface": "return",
+     "qualname": "plain",
+     "annotation": "list[int]",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 10,
+     "column": 35,
+     "surface": "parameter",
+     "qualname": "coro.x",
+     "annotation": "'str | None'",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 10,
+     "column": 52,
+     "surface": "return",
+     "qualname": "coro",
+     "annotation": "'bool'",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 13,
+     "column": 20,
+     "surface": "return",
+     "qualname": "predicate",
+     "annotation": "bool",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 16,
+     "column": 27,
+     "surface": "return",
+     "qualname": "quoted_predicate",
+     "annotation": "'bool'",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 19,
+     "column": 16,
+     "surface": "return",
+     "qualname": "maybe",
+     "annotation": "bool | None",
+     "names": [
+      "bool"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 25,
+     "column": 9,
+     "surface": "attribute",
+     "qualname": "Order.id",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 26,
+     "column": 11,
+     "surface": "attribute",
+     "qualname": "Order.meta",
+     "annotation": "Any",
+     "names": [
+      "Any"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 27,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "Order.self.weird",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 28,
+     "column": 16,
+     "surface": "attribute",
+     "qualname": "Order.lookup[0]",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 23,
+     "column": 25,
+     "surface": "parameter",
+     "qualname": "Order.method.y",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 23,
+     "column": 33,
+     "surface": "return",
+     "qualname": "Order.method",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 31,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "Order.Meta.fields",
+     "annotation": "list[str]",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order",
+      "Meta"
+     ]
+    },
+    {
+     "line": 35,
+     "column": 19,
+     "surface": "attribute",
+     "qualname": "Order.Inner.Meta.deep",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order",
+      "Inner",
+      "Meta"
+     ]
+    },
+    {
+     "line": 38,
+     "column": 23,
+     "surface": "parameter",
+     "qualname": "Order.__init__.helper.z",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 38,
+     "column": 31,
+     "surface": "return",
+     "qualname": "Order.__init__.helper",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": [
+      "Order"
+     ]
+    },
+    {
+     "line": 56,
+     "column": 10,
+     "surface": "parameter",
+     "qualname": "f.x",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 56,
+     "column": 18,
+     "surface": "return",
+     "qualname": "f",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 58,
+     "column": 10,
+     "surface": "parameter",
+     "qualname": "f.x",
+     "annotation": "Name",
+     "names": [
+      "Name"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 58,
+     "column": 19,
+     "surface": "return",
+     "qualname": "f",
+     "annotation": "Name",
+     "names": [
+      "Name"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 62,
+     "column": 16,
+     "surface": "return",
+     "qualname": "build",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 64,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "build.Meta.fields",
+     "annotation": "list[str]",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Meta"
+     ]
+    },
+    {
+     "line": 67,
+     "column": 16,
+     "surface": "attribute",
+     "qualname": "build.Local.value",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": [
+      "Local"
+     ]
+    },
+    {
+     "line": 74,
+     "column": 16,
+     "surface": "parameter",
+     "qualname": "literal.x",
+     "annotation": "Literal['a', 'b']",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 74,
+     "column": 39,
+     "surface": "parameter",
+     "qualname": "literal.y",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 74,
+     "column": 48,
+     "surface": "parameter",
+     "qualname": "literal.z",
+     "annotation": "(int, str)",
+     "names": [
+      "int",
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 74,
+     "column": 63,
+     "surface": "parameter",
+     "qualname": "literal.w",
+     "annotation": "datetime.datetime",
+     "names": [
+      "datetime"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 74,
+     "column": 85,
+     "surface": "return",
+     "qualname": "literal",
+     "annotation": "'list[ str ]'",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 77,
+     "column": 15,
+     "surface": "parameter",
+     "qualname": "spaced.x",
+     "annotation": "' str'",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 77,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "spaced.y",
+     "annotation": "'\\nstr'",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 77,
+     "column": 38,
+     "surface": "parameter",
+     "qualname": "spaced.z",
+     "annotation": "Annotated[str, Field(gt=0)]",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 77,
+     "column": 75,
+     "surface": "return",
+     "qualname": "spaced",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 80,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "unicode.é",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 80,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "unicode.ü",
+     "annotation": "Ünïcode | int",
+     "names": [
+      "int",
+      "Ünïcode"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 80,
+     "column": 46,
+     "surface": "return",
+     "qualname": "unicode",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 84,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.a",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 85,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.b",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 86,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.c",
+     "annotation": "Any",
+     "names": [
+      "Any"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 87,
+     "column": 6,
+     "surface": "return",
+     "qualname": "multi",
+     "annotation": "int",
+     "names": [
+      "int"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 96,
+     "column": 22,
+     "surface": "parameter",
+     "qualname": "after_strings.q",
+     "annotation": "str",
+     "names": [
+      "str"
+     ],
+     "owner": "author",
+     "enclosing_classes": []
+    },
+    {
+     "line": 96,
+     "column": 30,
+     "surface": "return",
+     "qualname": "after_strings",
+     "annotation": "None",
+     "names": [],
+     "owner": "author",
+     "enclosing_classes": []
+    }
+   ],
+   "reported": [
+    {
+     "code": "NOPRIM001",
+     "line": 7,
+     "column": 14,
+     "surface": "parameter",
+     "qualname": "plain.a",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"a\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 7,
+     "column": 25,
+     "surface": "parameter",
+     "qualname": "plain.b",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"b\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 7,
+     "column": 47,
+     "surface": "parameter",
+     "qualname": "plain.c",
+     "annotation": "float",
+     "owner": "author",
+     "message": "parameter \"c\" is annotated \"float\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 7,
+     "column": 37,
+     "surface": "parameter",
+     "qualname": "plain.args",
+     "annotation": "bytes",
+     "owner": "author",
+     "message": "parameter \"args\" is annotated \"bytes\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 7,
+     "column": 64,
+     "surface": "parameter",
+     "qualname": "plain.kwargs",
+     "annotation": "dict[str, Any]",
+     "owner": "author",
+     "message": "parameter \"kwargs\" is annotated \"dict[str, Any]\""
+    },
+    {
+     "code": "NOPRIM004",
+     "line": 7,
+     "column": 64,
+     "surface": "parameter",
+     "qualname": "plain.kwargs",
+     "annotation": "dict[str, Any]",
+     "owner": "author",
+     "message": "parameter \"kwargs\" is annotated \"dict[str, Any]\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 7,
+     "column": 83,
+     "surface": "return",
+     "qualname": "plain",
+     "annotation": "list[int]",
+     "owner": "author",
+     "message": "return type is annotated \"list[int]\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 10,
+     "column": 35,
+     "surface": "parameter",
+     "qualname": "coro.x",
+     "annotation": "'str | None'",
+     "owner": "author",
+     "message": "parameter \"x\" is annotated \"'str | None'\""
+    },
+    {
+     "code": "NOPRIM007",
+     "line": 10,
+     "column": 52,
+     "surface": "return",
+     "qualname": "coro",
+     "annotation": "'bool'",
+     "owner": "author",
+     "message": "return type is annotated \"'bool'\""
+    },
+    {
+     "code": "NOPRIM007",
+     "line": 13,
+     "column": 20,
+     "surface": "return",
+     "qualname": "predicate",
+     "annotation": "bool",
+     "owner": "author",
+     "message": "return type is annotated \"bool\""
+    },
+    {
+     "code": "NOPRIM007",
+     "line": 16,
+     "column": 27,
+     "surface": "return",
+     "qualname": "quoted_predicate",
+     "annotation": "'bool'",
+     "owner": "author",
+     "message": "return type is annotated \"'bool'\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 19,
+     "column": 16,
+     "surface": "return",
+     "qualname": "maybe",
+     "annotation": "bool | None",
+     "owner": "author",
+     "message": "return type is annotated \"bool | None\""
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 25,
+     "column": 9,
+     "surface": "attribute",
+     "qualname": "Order.id",
+     "annotation": "str",
+     "owner": "author",
+     "message": "attribute \"id\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 27,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "Order.self.weird",
+     "annotation": "int",
+     "owner": "author",
+     "message": "attribute \"weird\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 28,
+     "column": 16,
+     "surface": "attribute",
+     "qualname": "Order.lookup[0]",
+     "annotation": "int",
+     "owner": "author",
+     "message": "attribute \"lookup[0]\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 23,
+     "column": 25,
+     "surface": "parameter",
+     "qualname": "Order.method.y",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"y\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 23,
+     "column": 33,
+     "surface": "return",
+     "qualname": "Order.method",
+     "annotation": "str",
+     "owner": "author",
+     "message": "return type is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 38,
+     "column": 23,
+     "surface": "parameter",
+     "qualname": "Order.__init__.helper.z",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"z\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 56,
+     "column": 10,
+     "surface": "parameter",
+     "qualname": "f.x",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"x\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 56,
+     "column": 18,
+     "surface": "return",
+     "qualname": "f",
+     "annotation": "str",
+     "owner": "author",
+     "message": "return type is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 64,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "build.Meta.fields",
+     "annotation": "list[str]",
+     "owner": "author",
+     "message": "attribute \"fields\" is annotated \"list[str]\""
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 67,
+     "column": 16,
+     "surface": "attribute",
+     "qualname": "build.Local.value",
+     "annotation": "int",
+     "owner": "author",
+     "message": "attribute \"value\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 74,
+     "column": 39,
+     "surface": "parameter",
+     "qualname": "literal.y",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"y\" is annotated \"int\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 74,
+     "column": 48,
+     "surface": "parameter",
+     "qualname": "literal.z",
+     "annotation": "(int, str)",
+     "owner": "author",
+     "message": "parameter \"z\" is annotated \"(int, str)\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 74,
+     "column": 63,
+     "surface": "parameter",
+     "qualname": "literal.w",
+     "annotation": "datetime.datetime",
+     "owner": "author",
+     "message": "parameter \"w\" is annotated \"datetime.datetime\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 74,
+     "column": 85,
+     "surface": "return",
+     "qualname": "literal",
+     "annotation": "'list[ str ]'",
+     "owner": "author",
+     "message": "return type is annotated \"'list[ str ]'\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 77,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "spaced.y",
+     "annotation": "'\\nstr'",
+     "owner": "author",
+     "message": "parameter \"y\" is annotated \"'\\nstr'\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 77,
+     "column": 38,
+     "surface": "parameter",
+     "qualname": "spaced.z",
+     "annotation": "Annotated[str, Field(gt=0)]",
+     "owner": "author",
+     "message": "parameter \"z\" is annotated \"Annotated[str, Field(gt=0)]\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 80,
+     "column": 17,
+     "surface": "parameter",
+     "qualname": "unicode.é",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"é\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 80,
+     "column": 26,
+     "surface": "parameter",
+     "qualname": "unicode.ü",
+     "annotation": "Ünïcode | int",
+     "owner": "author",
+     "message": "parameter \"ü\" is annotated \"Ünïcode | int\""
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 85,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.b",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"b\" is annotated \"str\""
+    },
+    {
+     "code": "NOPRIM002",
+     "line": 87,
+     "column": 6,
+     "surface": "return",
+     "qualname": "multi",
+     "annotation": "int",
+     "owner": "author",
+     "message": "return type is annotated \"int\""
+    }
+   ],
+   "suppressed": [
+    {
+     "code": "NOPRIM006",
+     "line": 26,
+     "column": 11,
+     "surface": "attribute",
+     "qualname": "Order.meta",
+     "annotation": "Any",
+     "owner": "author",
+     "message": "attribute \"meta\" is annotated \"Any\"",
+     "reason": "file-comment"
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 31,
+     "column": 17,
+     "surface": "attribute",
+     "qualname": "Order.Meta.fields",
+     "annotation": "list[str]",
+     "owner": "author",
+     "message": "attribute \"fields\" is annotated \"list[str]\"",
+     "reason": "inner-class"
+    },
+    {
+     "code": "NOPRIM003",
+     "line": 35,
+     "column": 19,
+     "surface": "attribute",
+     "qualname": "Order.Inner.Meta.deep",
+     "annotation": "int",
+     "owner": "author",
+     "message": "attribute \"deep\" is annotated \"int\"",
+     "reason": "inner-class"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 84,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.a",
+     "annotation": "int",
+     "owner": "author",
+     "message": "parameter \"a\" is annotated \"int\"",
+     "reason": "comment"
+    },
+    {
+     "code": "NOPRIM004",
+     "line": 86,
+     "column": 8,
+     "surface": "parameter",
+     "qualname": "multi.c",
+     "annotation": "Any",
+     "owner": "author",
+     "message": "parameter \"c\" is annotated \"Any\"",
+     "reason": "comment"
+    },
+    {
+     "code": "NOPRIM001",
+     "line": 96,
+     "column": 22,
+     "surface": "parameter",
+     "qualname": "after_strings.q",
+     "annotation": "str",
+     "owner": "author",
+     "message": "parameter \"q\" is annotated \"str\"",
+     "reason": "comment"
+    }
+   ],
+   "comments": [
+    [
+     1,
+     "#!/usr/bin/env python"
+    ],
+    [
+     2,
+     "# noprim: ignore-file[NOPRIM006]"
+    ],
+    [
+     80,
+     "# noprim: ignore[NOPRIM004]"
+    ],
+    [
+     84,
+     "# noprim: ignore"
+    ],
+    [
+     85,
+     "# noprim: ignore[NOPRIM001]  # trailing prose"
+    ],
+    [
+     86,
+     "# type: ignore  # noprim: ignore[NOPRIM004, NOPRIM001]"
+    ],
+    [
+     91,
+     "# noprim: ignore"
+    ],
+    [
+     96,
+     "# noprim:ignore[ NOPRIM001 ,]"
+    ]
+   ],
+   "first_code_line": 3
+  }
+ },
+ "grammar": [
+  {
+   "comment": "#noprim:ignore",
+   "line": null,
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "#\u001cnoprim:\u001fignore\u001d",
+   "line": null,
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[ A ,,\u001eB\u001e]",
+   "line": [
+    "A",
+    "B"
+   ],
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[A]]",
+   "line": null,
+   "line_matches": false,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[A[B]",
+   "line": [
+    "A[B"
+   ],
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore-file",
+   "line": null,
+   "line_matches": false,
+   "file": null,
+   "file_matches": true
+  },
+  {
+   "comment": "# noprim: ignore-file[X]",
+   "line": null,
+   "line_matches": false,
+   "file": [
+    "X"
+   ],
+   "file_matches": true
+  },
+  {
+   "comment": "# NOPRIM: ignore",
+   "line": null,
+   "line_matches": false,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[A] # noprim: ignore",
+   "line": null,
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore ",
+   "line": null,
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore​",
+   "line": null,
+   "line_matches": false,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore  [A]",
+   "line": [
+    "A"
+   ],
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[]",
+   "line": [],
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "# noprim: ignore[,]",
+   "line": [],
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  },
+  {
+   "comment": "## noprim: ignore",
+   "line": null,
+   "line_matches": true,
+   "file": null,
+   "file_matches": false
+  }
+ ],
+ "names_in_text": [
+  {
+   "text": " str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "\tstr",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "  \n str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "\n  str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "str\u0000",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "﻿str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "'  str'",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "str\n",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "\nstr",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "(str\n)",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "str # c",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "\fstr",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "  # c\nstr",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": " \fstr",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "a, b",
+   "names": [
+    "a",
+    "b"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "*a",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "a := str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "str;",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "str\\\n",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "lambda: str",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "t'str'",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "list[*Ts]",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "x[a:b]",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "'''str'''",
+   "names": [
+    "str"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "'str' 'ing'",
+   "names": [
+    "string"
+   ],
+   "is_bool": false
+  },
+  {
+   "text": "f'str'",
+   "names": [],
+   "is_bool": false
+  },
+  {
+   "text": "b'str'",
+   "names": [],
+   "is_bool": false
+  }
+ ],
+ "pytest_module": [
+  {
+   "filename": "test_a.py",
+   "is_pytest": true
+  },
+  {
+   "filename": "a_test.py",
+   "is_pytest": true
+  },
+  {
+   "filename": "a_test",
+   "is_pytest": true
+  },
+  {
+   "filename": "dir/test_a.py",
+   "is_pytest": true
+  },
+  {
+   "filename": "dir\\a_test.py",
+   "is_pytest": true
+  },
+  {
+   "filename": "test_dir/a.py",
+   "is_pytest": false
+  },
+  {
+   "filename": "a_test.py.py",
+   "is_pytest": false
+  },
+  {
+   "filename": "dir\nx/test_a.py",
+   "is_pytest": false
+  },
+  {
+   "filename": "test_x\ndir/a.py",
+   "is_pytest": true
+  }
+ ]
+}
