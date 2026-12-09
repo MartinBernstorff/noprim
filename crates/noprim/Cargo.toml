@@ -19,3 +19,4 @@ serde_json = { version = "1", features = ["preserve_order"] }
 toml = { version = "0.8", features = ["preserve_order"] }
 indexmap = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
+ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
