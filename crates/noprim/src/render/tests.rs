@@ -146,7 +146,6 @@ fn test_pretty_duration() {
 }
 
 #[test]
-#[ignore = "needs rules::message, owned by another module"]
 fn test_names_the_rule_and_surface_it_found() {
     for (code, surface, expected) in [
         (
