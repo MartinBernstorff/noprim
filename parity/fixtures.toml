@@ -1,0 +1,739 @@
+# Shared file trees, referenced from scenarios by `fixture = "<name>"` (or a list,
+# merged in order). Each fixture takes the same keys as a scenario's tree:
+#   files    = { "path" = '''utf-8 text''' }
+#   raw      = { "path" = "one byte per code point: ÿ is the byte 0xff" }
+#   base64   = { "path" = "..." }
+#   crlf     = ["path"]            rewrite that file's newlines as \r\n
+#   symlinks = { "link" = "pointee" }
+#   dirs     = ["empty/dir"]
+#   git      = true | ["", "sub"]  create a .git directory at the root / those dirs
+#   modes    = { "path" = "000" }  octal, applied after everything else
+#
+# Fixtures live in TOML rather than as .py files so the repo's own linters never
+# see their deliberate violations and syntax errors.
+
+[fixture.basic.files]
+"a.py" = '''
+def f(x: str) -> int: ...
+'''
+
+[fixture.clean.files]
+"clean.py" = '''
+from noprim_types import Verdict
+
+
+class UserId: ...
+
+
+def greet(user: UserId) -> None: ...
+
+
+def check() -> Verdict: ...
+'''
+
+# One file that trips every rule at least once, NOPRIM007 included.
+[fixture.rules.files]
+"rules.py" = '''
+from typing import Any
+
+
+def send(to: str, meta: Any, count: int = 0, *rest: object) -> None: ...
+
+
+def total() -> int: ...
+
+
+def payload() -> Any: ...
+
+
+def is_ready() -> bool: ...
+
+
+def quoted_ready() -> "bool": ...
+
+
+def maybe() -> bool | None: ...
+
+
+def flags(on: bool, many: list[bool]) -> object: ...
+
+
+class Order:
+    id: str
+    meta: Any
+    extra: object
+    ok: bool
+    tags: list[str]
+    note = "x"
+
+    def method(self, value: float) -> "str": ...
+
+    def check(self) -> bool: ...
+'''
+
+[fixture.annotations.files]
+"strings.py" = '''
+from typing import Optional
+
+
+def strings(
+    a: "str",
+    b: "list[int]",
+    c: 'Optional["int"]',
+    d: "not valid (",
+    e: "Foo",
+    f: "'str'",
+    g: "pathlib.Path",
+    h: "  int  ",
+) -> "dict[str, int]": ...
+'''
+"literals.py" = '''
+from typing import Literal
+
+
+def literals(
+    mode: Literal["r", "w"],
+    level: Literal[1, 2, 3],
+    weird: Literal[1_000, 0x10, 0o7, 0b1, 1e3, 1.5e-3, 1e400, -1, 1j, True, None],
+    texts: Literal[b"x", "it's", 'say "hi"', "tab\there", "é", r"raw\d"],
+    mixed: Literal["a"] | str,
+    nested: list[Literal["x"]],
+    typed: typing.Literal[str],
+) -> Literal["ok"]: ...
+'''
+"annotated.py" = '''
+from typing import Annotated
+
+import typer
+from pydantic import Field
+
+
+def annotated(
+    a: Annotated[str, Field(min_length=1)],
+    b: Annotated[int, Field(gt=0, description="it's \"quoted\"")],
+    c: Annotated[str, typer.Option("--c", help='say "hi"')] = "x",
+    d: Annotated[list[str], "meta", 3, ...] = (),
+    e: Annotated["Path", Field()] = None,
+    f: Annotated[Annotated[float, 1], 2] = 0.0,
+    g: Annotated[UserId, Field(default="x")] = None,
+) -> Annotated[bool, "predicate"]: ...
+'''
+"unions.py" = '''
+from typing import Optional, Union
+
+
+def unions(
+    a: str | None,
+    b: int | str | bytes,
+    c: None | float,
+    d: Union[str, int],
+    e: Optional[bytes],
+    f: "str | None",
+    g: (int | (str)),
+    h: UserId | None,
+) -> int | None: ...
+'''
+"chains.py" = '''
+import datetime as dt
+import pathlib
+import typing
+
+
+def chains(
+    a: pathlib.Path,
+    b: dt.datetime,
+    c: dt.date,
+    d: typing.Any,
+    e: typing.List[str],
+    f: os.PathLike[str],
+    g: a.b.c.d.UUID,
+    h: decimal.Decimal,
+    i: fractions.Fraction,
+    j: pathlib.PurePath,
+    k: typing.Dict,
+) -> builtins.object: ...
+'''
+"generics.py" = '''
+from collections.abc import Callable
+from typing import Any
+
+
+def generics(
+    a: dict[str, list[int]],
+    b: tuple[int, ...],
+    c: tuple[()],
+    d: Callable[[int, str], bytes],
+    e: Callable[..., Any],
+    f: list,
+    g: set[frozenset[bytes]],
+    h: type[int],
+    i: frozenset,
+    j: list[UserId],
+    k: Mapping[UserId, Order],
+) -> tuple[str, int]: ...
+'''
+"defaults.py" = '''
+def defaults(
+    a: str = f"{1 + 1}",
+    b: int = len(f"{'x'!r:>{10}}"),
+    c: float = 1.0,
+    *args: str,
+    d: bytes = b"\x00",
+    e: str = f"{'nested "quotes"'}",
+    **kwargs: object,
+) -> None: ...
+
+
+def ellipses(a: ..., b: "...", c: tuple[str, ...] = ...) -> ...: ...
+
+
+def positional(a: int, /, b: str, *, c: float, **kw: complex) -> None: ...
+
+
+async def coroutine(a: bytearray, b: complex) -> bytes: ...
+
+
+def locals_only() -> None:
+    f = lambda x: x
+    g: int = 3
+'''
+"odd.py" = '''
+def odd(
+    a: 3,
+    b: None,
+    c: [int, str],
+    d: (int, str),
+    e: int if True else str,
+    f: -int,
+    h: not str,
+    i: str.upper,
+    j: str[int],
+    k: int(),
+    l: {"k": str},
+    m: {str},
+    n: int + str,
+    o: str @ int,
+    p: [*str],
+    q: (yield),
+    r: await str,
+) -> type: ...
+
+
+def starred(*args: *Ts, **kwargs: Unpack[Options]) -> None: ...
+
+
+def lambdas(g: lambda: int, w: (x := str)) -> None: ...
+'''
+"attributes.py" = '''
+import datetime as dt
+from typing import Any
+
+
+class Holder:
+    plain: int
+    with_default: str = "x"
+    quoted: "float"
+    chained: dt.timedelta
+    tupled: tuple[int, str]
+    t: dt.time
+    nothing = None
+    self.attr: int = 3
+    (paren): int
+    obj.x[0]: str
+    any_: Any
+    top: object
+    domain: UserId
+'''
+
+[fixture.exempt.files]
+"exempt.py" = '''
+import typing
+
+import pydantic
+import typing_extensions
+from pydantic import RootModel
+from typing import overload, override
+
+
+class Model:
+    def __init__(self, value: int) -> None: ...
+
+    def __eq__(self, other: object) -> bool: ...
+
+    def __private(self, x: str) -> str: ...
+
+    def _single(self, x: str) -> None: ...
+
+    @classmethod
+    def make(cls, raw: str) -> "Model": ...
+
+    @staticmethod
+    def helper(raw: str) -> int: ...
+
+    @overload
+    def get(self, key: int) -> int: ...
+    @overload
+    def get(self, key: str) -> str: ...
+    def get(self, key: int | str) -> int | str: ...
+
+
+@overload
+def parse(x: int) -> int: ...
+@overload
+def parse(x: str) -> str: ...
+def parse(x: int | str) -> int | str:
+    def inner(y: str) -> str: ...
+
+
+@typing.overload
+def other(x: int) -> int: ...
+def other(x): ...
+
+
+def lonely(x: str) -> str: ...
+
+
+class Base: ...
+
+
+class Child(Base):
+    @override
+    def a(self, x: str) -> str: ...
+
+    @typing.override
+    def b(self, x: str) -> str: ...
+
+    @typing_extensions.override
+    def c(self, x: str) -> str: ...
+
+    @override_settings(DEBUG=True)
+    def d(self, x: str) -> str: ...
+
+    @override()
+    def e(self, x: str) -> str: ...
+
+    @not_override
+    def f(self, x: str) -> str: ...
+
+
+class UserId(RootModel[str]):
+    root: str
+
+    def shout(self, times: int) -> str: ...
+
+
+class Raw(pydantic.RootModel):
+    root: int
+
+
+class FrozenRootModel[T](RootModel[T]):
+    frozen: bool
+
+
+class Sub(FrozenRootModel[int]):
+    extra: int
+
+
+class Indirect(UserId):
+    more: str
+
+
+class Multiple(Base, RootModel[int]):
+    x: str
+
+
+class Called(make_base()):
+    y: str
+
+
+class Keyword(Base, metaclass=RootModel):
+    z: str
+'''
+
+[fixture.pytest.files]
+"test_things.py" = '''
+import pytest
+from pytest import fixture
+
+
+@pytest.fixture
+def user_name(raw: str) -> str: ...
+
+
+@pytest.fixture()
+def other(raw: str) -> str: ...
+
+
+@fixture
+def bare(x: str): ...
+
+
+def test_greets(user_name: str, count: int) -> None: ...
+
+
+def test_returns() -> bool: ...
+
+
+def helper(value: str) -> None: ...
+
+
+class TestGroup:
+    attr: str
+
+    def test_method(self, x: int) -> None:
+        def test_nested(y: int) -> None: ...
+
+    def setup(self, z: int) -> None: ...
+'''
+"things_test.py" = '''
+def test_suffix(a: str) -> None: ...
+
+
+def helper(b: str) -> None: ...
+'''
+"conftest.py" = '''
+import pytest
+
+
+@pytest.fixture
+def shared(c: str) -> str: ...
+'''
+"testing.py" = '''
+def test_not_a_test_module(d: str) -> None: ...
+'''
+"tests/test_nested.py" = '''
+def test_deep(e: int) -> None: ...
+'''
+"test_.py" = '''
+def test_edge(f: int) -> None: ...
+'''
+
+[fixture.typer.files]
+"cli.py" = '''
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+app = typer.Typer()
+
+
+@app.command()
+def deploy(
+    env: str,
+    dry_run: bool = False,
+    force: "bool" = False,
+    maybe: bool | None = None,
+    count: int = 1,
+    target: Path = Path(),
+) -> bool: ...
+
+
+@app.callback()
+def main(verbose: bool = False) -> None: ...
+
+
+@app.command
+def bare_attr(flag: bool) -> None: ...
+
+
+@command
+def plain(flag: bool) -> None: ...
+
+
+@app.command_runner()
+def runner(flag: bool) -> None: ...
+
+
+@sub.app.command(name="x")
+def chained(flag: bool, path: Path) -> None:
+    def inner(flag: bool) -> None: ...
+
+
+@app.command()
+def annotated(
+    flag: Annotated[bool, typer.Option("--flag")] = False,
+    name: Annotated[str, typer.Option()] = "x",
+    both: Annotated[bool, typer.Option()] | str = False,
+) -> None: ...
+
+
+class Commands:
+    @app.command()
+    def method(self, flag: bool) -> None: ...
+'''
+
+[fixture.nested.files]
+"nested.py" = '''
+class Outer:
+    a: str
+
+    class Meta:
+        fields: list[str]
+
+        class Deeper:
+            x: int
+
+            def m(self, y: str) -> str: ...
+
+    class Inner:
+        b: int
+
+    def method(self, q: str) -> None:
+        class Local:
+            c: str
+
+            class Meta:
+                g: str
+
+        def helper(z: int) -> int:
+            def deepest(w: bytes) -> bytes: ...
+
+
+class Meta:
+    top: str
+
+
+def factory() -> None:
+    class Meta:
+        d: str
+
+    class Outer2:
+        class Meta:
+            e: str
+
+        class MetaData:
+            f: str
+'''
+
+[fixture.names.files]
+"names.py" = '''
+class Factory:
+    size: int
+    value: str
+    name_contains: str
+    _private: str
+    __dunder_like: str
+    kwargs: dict
+
+    def build(
+        self,
+        size: int,
+        value: str,
+        name: str,
+        create: bool,
+        extracted: list,
+        **kwargs: object,
+    ) -> int: ...
+
+
+def filter_contains(name_contains: str, value: str, other: int) -> str: ...
+
+
+def value(x: int) -> int: ...
+
+
+def size() -> int: ...
+'''
+
+[fixture.suppress.files]
+"lines.py" = '''
+from typing import Any
+
+
+def a(x: str) -> int: ...  # noprim: ignore
+def b(x: str) -> int: ...  # noprim: ignore[NOPRIM002]
+def c(x: str) -> int: ...  # noprim: ignore[NOPRIM001, NOPRIM002]
+def d(x: str) -> int: ...  # noprim: ignore[]
+def e(x: str) -> int: ...  # noprim: ignore because reasons
+def f(x: str) -> int: ...  # type: ignore  # noprim: ignore
+def g(x: str) -> int: ...  # noqa: E501 # noprim: ignore[NOPRIM001]
+def h(x: str) -> int: ...  #noprim:ignore
+def i(x: str) -> int: ...  # NOPRIM: ignore
+def j(x: str) -> int: ...  # noprim: ignore[NOPRIM9]
+def k(x: str) -> int: ...  # noprim:  ignore  [ NOPRIM001 , ]
+def l(x: str = "# noprim: ignore") -> int: ...
+def m(
+    x: str,  # noprim: ignore
+    y: int,
+) -> str: ...  # noprim: ignore
+def n(x: str) -> int: ...  # noprim: ignore-file
+s = """
+# noprim: ignore
+"""
+def o(x: str) -> int: ...  # noprim: ignore[noprim001]
+def p(x: str) -> int: ...  # noprim: ignore[NOPRIM001,NOPRIM002,NOPRIM004]  # trailing
+def q(x: Any) -> Any: ...  # noprim: ignore[NOPRIM004,NOPRIM005]
+def r(x: str) -> int: ...  # noprim: ignore[NOPRIM001] # noprim: ignore[NOPRIM002]
+def t(x: str) -> int: ...  # noprim:ignore[NOPRIM001]x
+def u(x: str) -> int: ...  # pyright: ignore[reportGeneralTypeIssues] # noprim: ignore[NOPRIM002]
+'''
+"ff_all.py" = '''
+# noprim: ignore-file
+def a(x: str) -> int: ...
+
+
+class C:
+    y: str
+'''
+"ff_codes.py" = '''
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+# noprim: ignore-file[NOPRIM002, NOPRIM003]
+
+# another comment
+def a(x: str) -> int: ...
+
+
+class C:
+    y: str
+'''
+"ff_merged.py" = '''
+# noprim: ignore-file[NOPRIM001]
+# noprim: ignore-file[NOPRIM003]
+def a(x: str) -> int: ...
+
+
+class C:
+    y: str
+'''
+"ff_mixed.py" = '''
+# noprim: ignore-file[NOPRIM001]
+# noprim: ignore-file
+def a(x: str) -> int: ...
+'''
+"ff_late.py" = '''
+"""A docstring is code."""
+# noprim: ignore-file
+def a(x: str) -> int: ...
+'''
+"ff_after_code.py" = '''
+def a(x: str) -> int: ...
+# noprim: ignore-file
+'''
+"ff_empty.py" = '''
+# noprim: ignore-file[]
+def a(x: str) -> int: ...
+'''
+"ff_prose.py" = '''
+# noprim: ignore-file because generated
+def a(x: str) -> int: ...
+'''
+"ff_same_line.py" = '''
+def a(x: str) -> int: ...  # noprim: ignore-file
+'''
+"ff_blank_lines.py" = '''
+
+
+# noprim: ignore-file[NOPRIM002]
+
+import os
+def a(x: str) -> int: ...
+'''
+"ff_only_comments.py" = '''
+# noprim: ignore-file
+# nothing else here
+'''
+
+[fixture.unicode.files]
+"uni.py" = '''
+def grüße(naïve: str, ñ: int) -> str: ...
+
+
+def defaults(a="日本語", b: str = "x") -> None: ...
+
+
+def emoji(x="🎉🎉", y: bytes = b"") -> None: ...
+
+
+def keyword(*, ø="æ", π: float) -> None: ...
+
+
+def quoted(a: "Ä", b: "str") -> "ünïcode": ...
+
+
+class Ünïcode:
+    ä: str
+    名前: int
+    x = "ß"; y: float = 1.0
+
+
+def wide(ｆｕｌｌ: str) -> None: ...
+'''
+# A basic string, so the escapes become characters: the parser NFKC-normalises
+# identifiers while columns stay UTF-8 byte offsets into the original text.
+"combining.py" = "def combining(e\u0301: str, \u00e9t\u00e9: int) -> None: ...\n"
+
+[fixture.tabs.files]
+"tabs.py" = '''
+class Tabbed:
+	a: str
+	def m(self,	x: int) -> str: ...
+'''
+
+[fixture.project]
+git = true
+
+[fixture.project.files]
+"pkg/__init__.py" = ""
+"pkg/core.py" = '''
+def core(x: str) -> int: ...
+'''
+"pkg/sub/deep.py" = '''
+class Deep:
+    value: str
+'''
+"domain/model.py" = '''
+from enum import Enum, Flag
+
+
+def classify(kind: Enum, flags: Flag, raw: str) -> None: ...
+
+
+class Entity:
+    name: str
+    count: int
+'''
+"api/views.py" = '''
+def view(request: str, value: str, name: str) -> dict: ...
+'''
+"legacy/old.py" = '''
+def old(a: str, b: int, c: bool) -> int: ...
+'''
+"django_app/models.py" = '''
+class Article:
+    title: str
+
+    class Meta:
+        ordering: list[str]
+'''
+"generated/gen.py" = '''
+def gen(x: str) -> str: ...
+'''
+"build/out.py" = '''
+def out(x: str) -> str: ...
+'''
+"tests/test_core.py" = '''
+def test_core(x: str) -> None: ...
+
+
+def helper(y: str) -> str: ...
+'''
+"scripts/tool.py" = '''
+def tool(argv: list[str]) -> int: ...
+'''
+"notes.txt" = '''
+def not_python(x: str) -> int: ...
+'''
+"stub.pyi" = '''
+def stubbed(x: str) -> int: ...
+'''
+".hidden/h.py" = '''
+def hidden(x: str) -> None: ...
+'''
+"data.py/inside.py" = '''
+def inside(x: str) -> None: ...
+'''
+"top.py" = '''
+def top(x: str) -> None: ...
+'''

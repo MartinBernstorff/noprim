@@ -1,0 +1,445 @@
+# Baselines: both layouts, create / apply / stale / refresh, version and format
+# errors, layout mismatches, partial re-baselining, pruning. Multi-step scenarios
+# run their steps in order in one tree, and the tree is compared after each step.
+
+[[scenario]]
+name = "baseline/split-lifecycle"
+git = true
+[scenario.files]
+"src/pkg/mod.py" = '''
+from typing import Any
+
+
+def f(x: str, meta: Any) -> int: ...
+
+
+class K:
+    a: str
+    b: Any
+'''
+"src/other.py" = '''
+def g(y: bytes) -> None: ...
+'''
+"top.py" = '''
+def top(z: float) -> None: ...
+'''
+"clean.py" = '''
+def clean() -> None: ...
+'''
+
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--statistics"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--output-format", "json"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"src/pkg/mod.py" = '''
+from typing import Any
+
+
+def f(x: str, meta: object) -> int: ...
+
+
+def moved_down(n: int) -> None: ...
+
+
+class K:
+    a: str
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "-q"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[scenario.steps.files]
+"src/other.py" = '''
+def g(y: "Bytes") -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "--output-format", "json"]
+remove = ["src/pkg/mod.py", "top.py"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+
+[[scenario]]
+name = "baseline/single-lifecycle"
+git = true
+[scenario.files]
+"src/pkg/mod.py" = '''
+def f(x: str, y: int) -> int: ...
+'''
+"top.py" = '''
+def top(z: float) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single"]
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single"]
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single"]
+[scenario.steps.files]
+"src/pkg/mod.py" = '''
+def f(x: str) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single", "--write-baseline"]
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single", "--write-baseline"]
+remove = ["src", "top.py"]
+[[scenario.steps]]
+argv = ["check", "--baseline", "noprim-baseline.json", "--baseline-layout", "single"]
+
+[[scenario]]
+name = "baseline/stale"
+git = true
+[scenario.files]
+"a.py" = '''
+def a(x: str, y: int, z: bytes) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"a.py" = '''
+def a(x: str, y: int) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--statistics", "--output-format", "json"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--select", "NOPRIM002"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "-q"]
+
+[[scenario]]
+name = "baseline/stale-from-per-path-ignore"
+git = true
+[scenario.files]
+"legacy/a.py" = '''
+def a(x: str) -> int: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nignore = [\"NOPRIM002\"]\n"
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+
+[[scenario]]
+name = "baseline/create"
+git = true
+[scenario.files]
+"a.py" = '''
+from typing import Any
+
+
+def a(x: Any) -> Any: ...
+'''
+"sub/b.py" = '''
+def b(x: str) -> None: ...
+'''
+"broken.py" = '''
+def broken(
+'''
+"clean.py" = '''
+def clean() -> None: ...
+'''
+[scenario.cases]
+split-default = ["check", "--baseline", ".noprim"]
+split-explicit = ["check", "--baseline", ".noprim", "--baseline-layout", "split"]
+single = ["check", "--baseline", "base.json", "--baseline-layout", "single"]
+two-codes-one-annotation = ["check", "--baseline", ".noprim", "--deny", "Any", "a.py"]
+two-codes-single = ["check", "--baseline", "base.json", "--baseline-layout", "single", "--deny", "Any", "a.py"]
+nothing-to-record-split = ["check", "--baseline", ".noprim", "clean.py"]
+nothing-to-record-single = ["check", "--baseline", "base.json", "--baseline-layout", "single", "clean.py"]
+with-syntax-error = ["check", "--baseline", ".noprim", "broken.py", "a.py"]
+quiet = ["check", "--baseline", ".noprim", "-q"]
+statistics = ["check", "--baseline", ".noprim", "--statistics"]
+json = ["check", "--baseline", ".noprim", "--output-format", "json"]
+write-baseline-when-absent = ["check", "--baseline", ".noprim", "--write-baseline"]
+absolute-path = ["check", "--baseline", "{root}/.noprim", "{root}/sub"]
+nested-baseline-dir = ["check", "--baseline", "sub/.noprim", "."]
+nested-baseline-file = ["check", "--baseline", "sub/base.json", "--baseline-layout", "single", "."]
+parent-missing-split = ["check", "--baseline", "missing/deeper/.noprim", "."]
+parent-missing-single = ["check", "--baseline", "missing/base.json", "--baseline-layout", "single", "."]
+from-subdir = { argv = ["check", "--baseline", "../.noprim", "."], cwd = "sub" }
+empty-dir-is-absent = { argv = ["check", "--baseline", ".noprim"], dirs = [".noprim"] }
+dir-of-non-json-is-absent = { argv = ["check", "--baseline", ".noprim"], files = { ".noprim/README" = "not a baseline\n" } }
+missing-target = ["check", "--baseline", ".noprim", "nope.py"]
+no-repo = { argv = ["check", "--baseline", ".noprim", "."], cwd = "sub" }
+
+[[scenario]]
+name = "baseline/layout-mismatch"
+git = true
+[scenario.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+"file-baseline" = '''
+{"version": 2, "files": {}}
+'''
+"dir-baseline/a.py.json" = '''
+{"version": 2, "files": {}}
+'''
+[scenario.cases]
+split-at-file = ["check", "--baseline", "file-baseline"]
+split-at-file-write = ["check", "--baseline", "file-baseline", "--write-baseline"]
+single-at-dir = ["check", "--baseline", "dir-baseline", "--baseline-layout", "single"]
+single-at-dir-write = ["check", "--baseline", "dir-baseline", "--baseline-layout", "single", "--write-baseline"]
+single-at-empty-dir = { argv = ["check", "--baseline", "empty", "--baseline-layout", "single"], dirs = ["empty"] }
+
+[[scenario]]
+name = "baseline/version"
+git = true
+[scenario.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+"v1.json" = '''
+{"version": 1, "files": {"a.py": [{"surface": "parameter", "qualname": "a.x", "annotation": "str"}]}}
+'''
+"v3.json" = '''
+{"version": 3, "files": {}}
+'''
+"v1dir/a.py.json" = '''
+{"version": 1, "files": {}}
+'''
+"v0.json" = '''
+{"version": 0, "files": {}}
+'''
+[scenario.cases]
+v1-single = ["check", "--baseline", "v1.json", "--baseline-layout", "single"]
+v1-single-write = ["check", "--baseline", "v1.json", "--baseline-layout", "single", "--write-baseline"]
+v1-split = ["check", "--baseline", "v1dir"]
+v1-split-write = ["check", "--baseline", "v1dir", "--write-baseline"]
+v0-single-write = ["check", "--baseline", "v0.json", "--baseline-layout", "single", "--write-baseline"]
+v3-single = ["check", "--baseline", "v3.json", "--baseline-layout", "single"]
+v3-single-write = ["check", "--baseline", "v3.json", "--baseline-layout", "single", "--write-baseline"]
+
+[[scenario]]
+name = "baseline/malformed"
+git = true
+[scenario.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+[scenario.cases]
+not-json = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{not json\n" } }
+empty-file = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "" } }
+missing-files-key = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2}\n" } }
+missing-version = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"files\": {}}\n" } }
+version-string = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": \"2\", \"files\": {}}\n" } }
+files-list = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2, \"files\": []}\n" } }
+unknown-surface = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2, \"files\": {\"a.py\": [{\"code\": \"NOPRIM001\", \"surface\": \"argument\", \"qualname\": \"a.x\", \"annotation\": \"str\"}]}}\n" } }
+missing-code = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2, \"files\": {\"a.py\": [{\"surface\": \"parameter\", \"qualname\": \"a.x\", \"annotation\": \"str\"}]}}\n" } }
+extra-fields-accepted = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2, \"note\": 1, \"files\": {\"a.py\": [{\"code\": \"NOPRIM001\", \"surface\": \"parameter\", \"qualname\": \"a.x\", \"annotation\": \"str\", \"line\": 9}]}}\n" } }
+unknown-code-is-stale = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], files = { "b.json" = "{\"version\": 2, \"files\": {\"a.py\": [{\"code\": \"NOPRIM999\", \"surface\": \"parameter\", \"qualname\": \"a.x\", \"annotation\": \"str\"}]}}\n" } }
+not-utf8 = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single"], raw = { "b.json" = "{\"version\": 2, \"files\": {\"é\": []}}\n" } }
+malformed-write = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single", "--write-baseline"], files = { "b.json" = "{not json\n" } }
+one-bad-split-file = { argv = ["check", "--baseline", ".noprim"], files = { ".noprim/a.py.json" = "{\"version\": 2, \"files\": {}}\n", ".noprim/z/bad.py.json" = "nope\n" } }
+split-file-keyed-elsewhere = { argv = ["check", "--baseline", ".noprim"], files = { ".noprim/other.py.json" = "{\"version\": 2, \"files\": {\"a.py\": [{\"code\": \"NOPRIM001\", \"surface\": \"parameter\", \"qualname\": \"a.x\", \"annotation\": \"str\"}]}}\n" } }
+split-non-json-ignored = { argv = ["check", "--baseline", ".noprim"], files = { ".noprim/a.py.json" = "{\"version\": 2, \"files\": {\"a.py\": [{\"code\": \"NOPRIM001\", \"surface\": \"parameter\", \"qualname\": \"a.x\", \"annotation\": \"str\"}]}}\n", ".noprim/notes.txt" = "{bad\n" } }
+
+[[scenario]]
+name = "baseline/partial-rebaseline"
+description = "re-baselining a subdirectory leaves every other JSON file byte-identical"
+git = true
+[scenario.files]
+"app/a.py" = '''
+def a(x: str, y: int) -> None: ...
+'''
+"app/b.py" = '''
+def b(x: str) -> None: ...
+'''
+"lib/c.py" = '''
+def c(x: str, y: int) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "app"]
+[scenario.steps.files]
+"app/a.py" = '''
+def a(x: str) -> None: ...
+
+
+def new(z: bytes) -> None: ...
+'''
+"lib/c.py" = '''
+def c(x: str) -> None: ...
+'''
+".noprim/lib/c.py.json" = '''
+{"version": 2, "files": {"lib/c.py": [
+  {"code": "NOPRIM001", "surface": "parameter", "qualname": "c.y", "annotation": "int"},
+  {"code": "NOPRIM001", "surface": "parameter", "qualname": "c.x", "annotation": "str"}
+]}}
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "app"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "lib"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "lib/c.py"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "app/b.py"]
+remove = ["app/b.py"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline", "app"]
+
+[[scenario]]
+name = "baseline/prune-emptied"
+description = "a file whose entries all go away has its JSON deleted and empty directories removed"
+git = true
+[scenario.files]
+"deep/er/est/mod.py" = '''
+def mod(x: str) -> None: ...
+'''
+"deep/keep.py" = '''
+def keep(x: str) -> None: ...
+'''
+"gone/soon.py" = '''
+def soon(x: str) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[scenario.steps.files]
+"deep/er/est/mod.py" = '''
+def mod() -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+remove = ["gone"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[scenario.steps.files]
+"deep/keep.py" = '''
+def keep() -> None: ...
+'''
+
+[[scenario]]
+name = "baseline/syntax-error-keeps-entries"
+git = true
+[scenario.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+"b.py" = '''
+def b(x: str) -> None: ...
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"a.py" = '''
+def a(x: str
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[scenario.steps.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+
+[[scenario]]
+name = "baseline/unmirrorable"
+description = "a source file above the baseline's anchor keys as ../, which split cannot mirror"
+[scenario.files]
+"top.py" = '''
+def top(x: str) -> None: ...
+'''
+"sub/inner.py" = '''
+def inner(x: str) -> None: ...
+'''
+[scenario.cases]
+split = { argv = ["check", "--baseline", ".noprim", "../top.py", "."], cwd = "sub" }
+split-write = { argv = ["check", "--baseline", ".noprim", "--write-baseline", "../top.py"], cwd = "sub" }
+single = { argv = ["check", "--baseline", "b.json", "--baseline-layout", "single", "../top.py", "."], cwd = "sub" }
+repo-root-makes-it-mirrorable = { argv = ["check", "--baseline", ".noprim", "../top.py", "."], cwd = "sub", git = true }
+clean-outside-file-is-fine = { argv = ["check", "--baseline", ".noprim", "../clean.py", "."], cwd = "sub", files = { "clean.py" = "def clean() -> None: ...\n" } }
+
+[[scenario]]
+name = "baseline/apply-handwritten"
+description = "entries are matched on (file, code, surface, qualname, annotation), never a line"
+git = true
+[scenario.files]
+"a.py" = '''
+
+
+def a(x: str, y: "int") -> bytes: ...
+
+
+class K:
+    attr: str
+'''
+".noprim/a.py.json" = '''
+{
+  "version": 2,
+  "files": {
+    "a.py": [
+      {"code": "NOPRIM001", "surface": "parameter", "qualname": "a.x", "annotation": "str"},
+      {"code": "NOPRIM001", "surface": "parameter", "qualname": "a.y", "annotation": "int"},
+      {"code": "NOPRIM002", "surface": "return", "qualname": "a", "annotation": "bytes"},
+      {"code": "NOPRIM003", "surface": "attribute", "qualname": "K.attr", "annotation": "str"},
+      {"code": "NOPRIM003", "surface": "attribute", "qualname": "K.gone", "annotation": "str"}
+    ]
+  }
+}
+'''
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--write-baseline"]
+[[scenario.steps]]
+argv = ["check", "--baseline", ".noprim", "--output-format", "json", "--statistics", "--group-by", "path"]
+
+[[scenario]]
+name = "baseline/ordering"
+description = "entries sort by file, qualname, surface, annotation, code"
+git = true
+[scenario.files]
+"z.py" = '''
+from typing import Any
+
+
+class B:
+    b: Any
+    a: str
+
+
+def b(z: Any, a: str) -> Any: ...
+
+
+def a(x: object) -> int: ...
+'''
+"a/b.py" = '''
+def f(x: str) -> None: ...
+'''
+"a.py" = '''
+def f(x: str) -> None: ...
+'''
+[scenario.cases]
+split = ["check", "--baseline", ".noprim", "--deny", "Any", "--deny", "object"]
+single = ["check", "--baseline", "b.json", "--baseline-layout", "single", "--deny", "Any", "--deny", "object"]
