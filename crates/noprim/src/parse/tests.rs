@@ -12,6 +12,7 @@ use super::{decode_source, parse_module, SyntaxFailure};
 
 const SYNTAX: &str = include_str!("../../tests/parse_fixtures/syntax.json");
 const DECODE: &str = include_str!("../../tests/parse_fixtures/decode.json");
+const WARNINGS: &str = include_str!("../../tests/parse_fixtures/warnings.json");
 const KNOWN_GAPS: &str = include_str!("../../tests/parse_fixtures/known_gaps.json");
 
 fn expected_of(value: &Value) -> Option<SyntaxFailure> {
@@ -249,7 +250,8 @@ fn parse_timing_on_tree() {
         .with_target_version(ruff_python_ast::PythonVersion::PY313);
     let started = std::time::Instant::now();
     for source in &sources {
-        let _ = super::tokenizer::tokenize(source);
+        let _ =
+            super::tokenizer::tokenize(source, super::warnings::Policy::for_filename("<unknown>"));
     }
     eprintln!("tokenize {:?}", started.elapsed());
     let started = std::time::Instant::now();
@@ -262,4 +264,74 @@ fn parse_timing_on_tree() {
         let _ = ruff_python_parser::parse_unchecked(source, options.clone());
     }
     eprintln!("ruff {:?}", started.elapsed());
+}
+
+/// SyntaxWarnings, in order, for every fixture source, and the verdict when the
+/// filters turn them into errors (`-W error`), both recorded from CPython.
+#[test]
+fn warnings_match_cpython_on_fixtures() {
+    use super::warnings::{Action, Policy};
+    // NOPRIM_SYNTAX_FIXTURE / NOPRIM_WARNINGS_FIXTURE swap in larger, uncommitted corpora.
+    let read = |var: &str| {
+        std::env::var(var)
+            .ok()
+            .map(|p| std::fs::read_to_string(p).expect("fixture"))
+    };
+    let (syntax, warnings) = (
+        read("NOPRIM_SYNTAX_FIXTURE"),
+        read("NOPRIM_WARNINGS_FIXTURE"),
+    );
+    let cases: Vec<Value> =
+        serde_json::from_str(syntax.as_deref().unwrap_or(SYNTAX)).expect("syntax.json");
+    let warned: serde_json::Map<String, Value> =
+        serde_json::from_str(warnings.as_deref().unwrap_or(WARNINGS)).expect("warnings.json");
+    let mut mismatches = Vec::new();
+    for case in &cases {
+        let source = case[1].as_str().expect("source");
+        let recorded = warned.get(source);
+        let expected: Vec<(u32, String)> = recorded
+            .map(|entry| {
+                entry[0]
+                    .as_array()
+                    .expect("warnings")
+                    .iter()
+                    .map(|w| {
+                        (
+                            w[0].as_u64().unwrap() as u32,
+                            w[1].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let actual: Vec<(u32, String)> = super::syntax_warnings(source)
+            .into_iter()
+            .map(|w| (w.lineno, w.msg))
+            .collect();
+        if actual != expected {
+            mismatches.push(format!(
+                "{source:?}\n  warnings expected {expected:?}\n  actual {actual:?}"
+            ));
+        }
+        let as_error =
+            recorded.map_or_else(|| expected_of(&case[2]), |entry| expected_of(&entry[1]));
+        if source.contains('\0') {
+            continue;
+        }
+        let policy = Policy::forcing(Action::Error);
+        let verdict = super::on_parser_stack(|| {
+            super::errors::diagnose(&super::tokenizer::tokenize(source, policy.clone()), &policy).0
+        });
+        if verdict != as_error {
+            mismatches.push(format!(
+                "{source:?}\n  -W error expected {as_error:?}\n  actual {verdict:?}"
+            ));
+        }
+    }
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches:\n{}",
+        mismatches.len(),
+        mismatches.join("\n")
+    );
 }

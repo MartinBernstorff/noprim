@@ -9,7 +9,10 @@ pub(crate) mod pyos;
 use crate::checker::check_source;
 use crate::gitignore::PathSpec;
 use crate::model::{CheckReport, FileError, Filename, SourceFile};
-use crate::parse::decode_source;
+use crate::parse::{
+    decode_source, print_warnings, syntax_warnings, tokenize_warnings, with_filename,
+    SyntaxWarning, TOKENIZE_FILENAME,
+};
 use crate::paths::{ancestry, pure_path, repo_root};
 use crate::settings::LoadedSettings;
 use pyos::{
@@ -28,7 +31,12 @@ pub fn check_paths(paths: &[PathBuf], settings: &LoadedSettings) -> Result<Check
     let mut report = CheckReport::default();
     // The first failure in walk order is the one raised; later files never ran.
     for outcome in reports {
-        let one = outcome?;
+        let (one, warned) = outcome?;
+        // Python prints SyntaxWarnings as `ast.parse` raises them, file by file, before
+        // anything the CLI itself prints.
+        for (filename, warnings) in warned {
+            print_warnings(&filename, &warnings);
+        }
         report.violations.extend(one.violations);
         report.errors.extend(one.errors);
         report.checked.extend(one.checked);
@@ -70,7 +78,13 @@ fn in_parallel<T: Sync, R: Send>(items: &[T], work: impl Fn(&T) -> R + Sync) -> 
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-fn check_one(file: &SourceFile, settings: &LoadedSettings) -> Result<CheckReport, String> {
+/// The SyntaxWarnings a file raised, per the filename they were raised under.
+type Warned = Vec<(String, Vec<SyntaxWarning>)>;
+
+fn check_one(
+    file: &SourceFile,
+    settings: &LoadedSettings,
+) -> Result<(CheckReport, Warned), String> {
     let config = settings.for_file(file);
     let filename = Filename(display(&file.0));
     let bytes = std::fs::read(&file.0).map_err(|error| os_error(&error, &file.0))?;
@@ -86,21 +100,33 @@ fn check_one(file: &SourceFile, settings: &LoadedSettings) -> Result<CheckReport
     };
     let source = match decode_source(&bytes) {
         Ok(source) => source,
-        Err(reason) => return Ok(failed(1, 1, format!("decode error: {reason}"))),
+        Err(reason) => return Ok((failed(1, 1, format!("decode error: {reason}")), Vec::new())),
     };
-    match check_source(&source, &filename, &config) {
-        Ok(outcome) => Ok(CheckReport {
+    let (warnings, checked) = with_filename(&filename.0, || {
+        (
+            syntax_warnings(&source),
+            check_source(&source, &filename, &config),
+        )
+    });
+    let mut warned = vec![(filename.0.clone(), warnings)];
+    if checked.is_ok() {
+        // Python then tokenizes the source again to read its suppression comments.
+        warned.push((TOKENIZE_FILENAME.to_string(), tokenize_warnings(&source)));
+    }
+    let report = match checked {
+        Ok(outcome) => CheckReport {
             violations: outcome.reported,
             errors: Vec::new(),
             checked: vec![file.clone()],
             suppressed: outcome.suppressed,
-        }),
-        Err(failure) => Ok(failed(
+        },
+        Err(failure) => failed(
             failure.line,
             failure.column,
             format!("syntax error: {}", failure.msg),
-        )),
-    }
+        ),
+    };
+    Ok((report, warned))
 }
 
 fn files_to_check(paths: &[PathBuf], settings: &LoadedSettings) -> Result<Vec<SourceFile>, String> {

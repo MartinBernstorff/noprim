@@ -18,11 +18,15 @@ mod strings;
 mod tokenizer;
 #[rustfmt::skip]
 mod unicode_tables;
+mod warnings;
 
 /// CPython's parser recurses up to 6000 rules deep; give the interpreter room for that.
 const PARSER_STACK: usize = 512 * 1024 * 1024;
 
 pub use decode::decode_source;
+pub use warnings::{
+    configure as configure_warnings, print as print_warnings, with_filename, Action, SyntaxWarning,
+};
 
 /// Mirrors `SyntaxError`: `line` = `lineno or 1`, `column` = `offset or 1`, `msg` = `.msg`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +36,9 @@ pub struct SyntaxFailure {
     pub msg: String,
 }
 
+/// `ast.parse(source, filename=...)`, with the filename set by `with_filename`, under
+/// the warning filters `configure_warnings` installed (which can turn warnings into
+/// errors).
 pub fn parse_module(source: &str) -> Result<ModModule, SyntaxFailure> {
     if source.contains('\0') {
         // Raised before tokenizing, with no location at all.
@@ -41,18 +48,21 @@ pub fn parse_module(source: &str) -> Result<ModModule, SyntaxFailure> {
             msg: "source code string cannot contain null bytes".into(),
         });
     }
+    let policy = warnings::Policy::for_filename(&warnings::current_filename());
     on_parser_stack(|| {
         let options = ParseOptions::from(Mode::Module).with_target_version(PythonVersion::PY313);
         let parsed = parse_unchecked(source, options);
-        let tokens = tokenizer::tokenize(source);
+        let tokens = tokenizer::tokenize(source, policy.clone());
         // Interpreting CPython's grammar is far slower than ruff, so it only runs when
-        // ruff or the tokenizer object, or for the one parser-level check ruff does not
-        // make. The fixture and tree tests run it on every case to keep this honest.
+        // ruff or the tokenizer object, for the one parser-level check ruff does not
+        // make, or when a string literal could warn under filters that make warnings
+        // errors. The fixture and tree tests run it on every case to keep this honest.
         let suspicious = !parsed.has_no_syntax_errors()
             || tokens.failure.is_some()
-            || tokens.has_oversized_int();
+            || tokens.has_oversized_int()
+            || (warnings::errors_possible() && tokens.may_warn());
         if suspicious {
-            if let Some(failure) = errors::diagnose(&tokens) {
+            if let (Some(failure), _) = errors::diagnose(&tokens, &policy) {
                 return Err(failure);
             }
         }
@@ -63,13 +73,50 @@ pub fn parse_module(source: &str) -> Result<ModModule, SyntaxFailure> {
     })
 }
 
+/// The SyntaxWarnings `ast.parse` raises on `source`, in order, that the filters do
+/// not ignore. Empty when it raises none, which is cheap to establish.
+pub fn syntax_warnings(source: &str) -> Vec<SyntaxWarning> {
+    if source.contains('\0') {
+        return Vec::new();
+    }
+    let policy = warnings::Policy::for_filename(&warnings::current_filename());
+    on_parser_stack(|| {
+        let tokens = tokenizer::tokenize(source, policy.clone());
+        if !tokens.may_warn() {
+            return Vec::new();
+        }
+        errors::diagnose(&tokens, &policy).1
+    })
+}
+
+/// The SyntaxWarnings `tokenize.generate_tokens` raises when noprim reads a parsed
+/// file's comments: only the f-string `\\{` / `\\}` ones, and under the name
+/// `<string>`, which is what that tokenizer is told it is reading.
+pub fn tokenize_warnings(source: &str) -> Vec<SyntaxWarning> {
+    if !source.contains("\\{") && !source.contains("\\}") {
+        return Vec::new();
+    }
+    let policy = warnings::Policy::for_filename(TOKENIZE_FILENAME);
+    tokenizer::tokenize(source, policy)
+        .warnings
+        .into_iter()
+        .map(|(_, warning)| warning)
+        .filter(|warning| warning.msg.starts_with("invalid escape sequence"))
+        .filter(|warning| warning.action != Action::Error)
+        .collect()
+}
+
+/// The filename `tokenize` warnings carry.
+pub const TOKENIZE_FILENAME: &str = "<string>";
+
 /// The SyntaxError `ast.parse` raises on `source`, if any, always asking the grammar.
 #[cfg(test)]
 fn cpython_verdict(source: &str) -> Option<SyntaxFailure> {
     if source.contains('\0') {
         return parse_module(source).err();
     }
-    on_parser_stack(|| errors::diagnose(&tokenizer::tokenize(source)))
+    let policy = warnings::Policy::for_filename(&warnings::current_filename());
+    on_parser_stack(|| errors::diagnose(&tokenizer::tokenize(source, policy.clone()), &policy).0)
 }
 
 /// Both parsers recurse once per nesting level of the source, which a thread's

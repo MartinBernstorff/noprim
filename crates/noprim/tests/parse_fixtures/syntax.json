@@ -7510,6 +7510,558 @@ null
 ]
 ],
 [
+"warn",
+"P = re.compile(\"\\d+\")\n",
+null
+],
+[
+"warn",
+"Q = \"\\d\" + \"\\d\"\n",
+null
+],
+[
+"warn",
+"x = \"\\d\" \"\\w\" \"\\s\"\n",
+null
+],
+[
+"warn",
+"x = 1if True else 2\n",
+null
+],
+[
+"warn",
+"x = 0x1for x in y\n",
+null
+],
+[
+"warn",
+"x = 0o7and 1\n",
+null
+],
+[
+"warn",
+"x = 0b1or 1\n",
+null
+],
+[
+"warn",
+"x = 1_0if y else 2\n",
+null
+],
+[
+"warn",
+"x = 1.5if y else 2\n",
+null
+],
+[
+"warn",
+"x = 1e5if y else 2\n",
+null
+],
+[
+"warn",
+"x = 1jif y else 2\n",
+null
+],
+[
+"warn",
+"x = 1in y\n",
+null
+],
+[
+"warn",
+"x = 1is y\n",
+null
+],
+[
+"warn",
+"x = 1not in y\n",
+null
+],
+[
+"warn",
+"y = f\"\\{{x}}\"\n",
+null
+],
+[
+"warn",
+"y = f\"\\{x}\"\n",
+null
+],
+[
+"warn",
+"y = f\"\\}}\"\n",
+null
+],
+[
+"warn",
+"y = rf\"\\{x}\"\n",
+null
+],
+[
+"warn",
+"y = f\"\\d{x}\"\n",
+null
+],
+[
+"warn",
+"y = f\"{x}\\d\"\n",
+null
+],
+[
+"warn",
+"y = f\"{x:\\d}\"\n",
+null
+],
+[
+"warn",
+"y = rf\"{x:\\d}\"\n",
+null
+],
+[
+"warn",
+"y = f\"\"\"\nabc\n\\d{x}\n\"\"\"\n",
+null
+],
+[
+"warn",
+"y = f\"\"\"\\d\n{x}\n\"\"\"\n",
+null
+],
+[
+"warn",
+"z = b\"\\q\"\n",
+null
+],
+[
+"warn",
+"z = b\"\\N{BULLET}\"\n",
+null
+],
+[
+"warn",
+"z = b\"\\777\"\n",
+null
+],
+[
+"warn",
+"z = br\"\\q\"\n",
+null
+],
+[
+"warn",
+"w = \"\"\"\n\\q\"\"\"\n",
+null
+],
+[
+"warn",
+"w = \"\"\"\nabc\n   \\q\"\"\"\n",
+null
+],
+[
+"warn",
+"w = 'x\\\n\\q'\n",
+null
+],
+[
+"warn",
+"v = \"\\777\"\n",
+null
+],
+[
+"warn",
+"v = \"\\400\"\n",
+null
+],
+[
+"warn",
+"v = \"\\377\"\n",
+null
+],
+[
+"warn",
+"v = \"\\8\"\n",
+null
+],
+[
+"warn",
+"v = \"\\9\"\n",
+null
+],
+[
+"warn",
+"v = \"é\\d\"\n",
+null
+],
+[
+"warn",
+"v = \"\\é\"\n",
+null
+],
+[
+"warn",
+"v = \"€€€\\q\"\n",
+null
+],
+[
+"warn",
+"v = u\"\\q\"\n",
+null
+],
+[
+"warn",
+"v = r\"\\q\"\n",
+null
+],
+[
+"warn",
+"v = R\"\\q\"\n",
+null
+],
+[
+"warn",
+"v = \"\\q\" \"\\x41\" \"\\N{BULLET}\"\n",
+null
+],
+[
+"warn",
+"v = \"\\N{BULLET}\\q\"\n",
+null
+],
+[
+"warn",
+"v = \"\\q\\N{NOT A NAME}\"\n",
+[
+1,
+5,
+"(unicode error) 'unicodeescape' codec can't decode bytes in position 2-15: unknown Unicode character name"
+]
+],
+[
+"warn",
+"v = \"\\q\\x4\"\n",
+[
+1,
+5,
+"(unicode error) 'unicodeescape' codec can't decode bytes in position 2-4: truncated \\xXX escape"
+]
+],
+[
+"warn",
+"v = b\"\\q\\x4\"\n",
+[
+1,
+5,
+"(value error) invalid \\x escape at position 2"
+]
+],
+[
+"warn",
+"v = \"\\q\\w\"\n",
+null
+],
+[
+"warn",
+"v = \"\\q\"\nw = \"\\q\"\n",
+null
+],
+[
+"warn",
+"def f():\n    \"\"\"Doc with \\d.\"\"\"\n",
+null
+],
+[
+"warn",
+"class C:\n    pattern = \"\\s+\"\n",
+null
+],
+[
+"warn",
+"x = \"\\d\"\nif x\n    pass\n",
+[
+2,
+5,
+"expected ':'"
+]
+],
+[
+"warn",
+"if x\n    pass\nx = \"\\d\"\n",
+[
+1,
+5,
+"expected ':'"
+]
+],
+[
+"warn",
+"x = \"\\d\"\n  y = 1\n",
+[
+2,
+2,
+"unexpected indent"
+]
+],
+[
+"warn",
+"  y = 1\nx = \"\\d\"\n",
+[
+1,
+2,
+"unexpected indent"
+]
+],
+[
+"warn",
+"x = (1if y else 2\n",
+[
+1,
+5,
+"'(' was never closed"
+]
+],
+[
+"warn",
+"x = \"\\d\"\ny = 1if True else 2\nz = (\n",
+[
+3,
+5,
+"'(' was never closed"
+]
+],
+[
+"warn",
+"x = 1 2\ny = 1if True else 2\n",
+[
+1,
+7,
+"invalid syntax"
+]
+],
+[
+"warn",
+"x = 1 2\ny = \"\\d\"\n",
+[
+1,
+7,
+"invalid syntax"
+]
+],
+[
+"warn",
+"x = 1if True else 2\nx = 1 2\n",
+[
+2,
+7,
+"invalid syntax"
+]
+],
+[
+"warn",
+"x = \"\\d\"\nx = 1 2\n",
+[
+2,
+7,
+"invalid syntax"
+]
+],
+[
+"warn",
+"x = \"\\d\" 1\n",
+[
+1,
+10,
+"invalid syntax"
+]
+],
+[
+"warn",
+"x = 1if x else 2\nz = 0777\n",
+[
+2,
+5,
+"leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers"
+]
+],
+[
+"warn",
+"x = \"\\d\"\nz = 0777\n",
+[
+2,
+5,
+"leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers"
+]
+],
+[
+"warn",
+"x = 1if x else 2\n\tif y:\n        pass\n",
+[
+2,
+1,
+"unexpected indent"
+]
+],
+[
+"warn",
+"print \"\\d\"\n",
+[
+1,
+1,
+"Missing parentheses in call to 'print'. Did you mean print(...)?"
+]
+],
+[
+"warn",
+"x = \"\\d\"\nprint \"hi\"\n",
+[
+2,
+1,
+"Missing parentheses in call to 'print'. Did you mean print(...)?"
+]
+],
+[
+"warn",
+"f(**k, *a)\nx = \"\\d\"\n",
+[
+1,
+6,
+"iterable argument unpacking follows keyword argument unpacking"
+]
+],
+[
+"warn",
+"x = \"\\d\"\nf(**k, *a)\n",
+[
+2,
+6,
+"iterable argument unpacking follows keyword argument unpacking"
+]
+],
+[
+"warn",
+"x = f\"{1if x else 2}\"\n",
+null
+],
+[
+"warn",
+"x = f\"{\"\\d\"}\"\n",
+null
+],
+[
+"warn",
+"x = f\"{x!r:\\d}\"\n",
+null
+],
+[
+"warn",
+"x = f\"\\{6}\"\n",
+null
+],
+[
+"warn",
+"x = \"\\d\"  # comment\n",
+null
+],
+[
+"warn",
+"x = (\n    \"\\d\"\n    \"\\w\"\n)\n",
+null
+],
+[
+"warn",
+"x = \"\\\n\\d\"\n",
+null
+],
+[
+"warn",
+"x = 1if 1else 2\n",
+null
+],
+[
+"warn",
+"x = \"\\d\"\f\n",
+null
+],
+[
+"warn",
+"\fx = \"\\d\"\n",
+null
+],
+[
+"warn",
+"x = \"\\d\";\t\n",
+null
+],
+[
+"warn",
+"x = 1;\\\ny = \"\\d\"\n",
+null
+],
+[
+"warn",
+"match x:\n    case \"\\d\":\n        pass\n",
+null
+],
+[
+"warn",
+"x: \"\\d\" = 1\n",
+null
+],
+[
+"warn",
+"def f(x=\"\\d\"): pass\n",
+null
+],
+[
+"warn",
+"x = lambda: \"\\d\"\n",
+null
+],
+[
+"warn",
+"x = [y for y in \"\\d\"]\n",
+null
+],
+[
+"warn",
+"x = {\"\\d\": 1}\n",
+null
+],
+[
+"warn",
+"x = \"\\d\"[0]\n",
+null
+],
+[
+"warn",
+"x = \"a\" \"\\d\" b\"x\"\n",
+[
+1,
+18,
+"cannot mix bytes and nonbytes literals"
+]
+],
+[
+"warn",
+"x = b\"\\d\" \"a\"\n",
+[
+1,
+14,
+"cannot mix bytes and nonbytes literals"
+]
+],
+[
+"warn",
+"x = 1if True else \"\\d\"\n",
+null
+],
+[
+"warn",
+"x = \"\\d\" if 1else 2\n",
+null
+],
+[
 "mined",
 "'module docstring'",
 null

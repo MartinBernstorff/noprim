@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use super::actions::pos_of;
-use super::peg::{Parser, Pos, V};
+use super::peg::{Parser, Pos, Ty, V};
+use super::warnings::{Action, SyntaxWarning};
 
 fn kind_of(v: &V) -> &str {
     match v {
@@ -50,8 +51,17 @@ fn unicode_error(body: &[u8], start: usize, end: usize, reason: &str) -> String 
     }
 }
 
-/// `decode_unicode_with_escapes`: the error message, if decoding fails.
-pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
+/// A decoded literal: the buffer CPython decoded and the offset in it of the first
+/// invalid escape (the character after the backslash, or an octal escape's digits).
+pub(super) struct Decoded {
+    buf: Vec<u8>,
+    first_invalid: Option<usize>,
+}
+
+const VALID_ESCAPES: &[u8] = b"\n\\'\"bfnrtva";
+
+/// `decode_unicode_with_escapes`: Err is the error message when decoding fails.
+pub(super) fn decode_unicode(s: &[u8]) -> Result<Decoded, String> {
     // Non-ASCII characters become `\UXXXXXXXX` first, and positions in the error
     // refer to that rewritten buffer.
     let mut buf = Vec::with_capacity(s.len() * 2);
@@ -83,6 +93,7 @@ pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
     let b = &buf;
     let n = b.len();
     let mut i = 0;
+    let mut first_invalid = None;
     while i < n {
         let c = b[i];
         i += 1;
@@ -91,16 +102,21 @@ pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
         }
         let start = i - 1;
         if i >= n {
-            return Some(unicode_error(b, start, n, "\\ at end of string"));
+            return Err(unicode_error(b, start, n, "\\ at end of string"));
         }
         let c = b[i];
         i += 1;
         let (count, message) = match c {
             b'0'..=b'7' => {
+                let mut value = u32::from(c - b'0');
                 let mut k = 0;
                 while k < 2 && i < n && (b'0'..=b'7').contains(&b[i]) {
+                    value = value * 8 + u32::from(b[i] - b'0');
                     i += 1;
                     k += 1;
+                }
+                if value > 0o377 && first_invalid.is_none() {
+                    first_invalid = Some(i - 3);
                 }
                 continue;
             }
@@ -110,7 +126,7 @@ pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
             b'N' => {
                 let message = "malformed \\N character escape";
                 if i >= n {
-                    return Some(unicode_error(b, start, n, message));
+                    return Err(unicode_error(b, start, n, message));
                 }
                 let mut message = message;
                 if b[i] == b'{' {
@@ -120,7 +136,7 @@ pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
                         i += 1;
                     }
                     if i >= n {
-                        return Some(unicode_error(b, start, n, message));
+                        return Err(unicode_error(b, start, n, message));
                     }
                     if i > name_start {
                         let name = String::from_utf8_lossy(&b[name_start..i]).into_owned();
@@ -131,30 +147,37 @@ pub(super) fn unicode_escape_error(s: &[u8]) -> Option<String> {
                         message = "unknown Unicode character name";
                     }
                 }
-                return Some(unicode_error(b, start, i, message));
+                return Err(unicode_error(b, start, i, message));
             }
-            _ => continue,
+            c if VALID_ESCAPES.contains(&c) => continue,
+            _ => {
+                if first_invalid.is_none() {
+                    first_invalid = Some(i - 1);
+                }
+                continue;
+            }
         };
         let mut ch: u32 = 0;
         for _ in 0..count {
             if i >= n {
-                return Some(unicode_error(b, start, n, message));
+                return Err(unicode_error(b, start, n, message));
             }
             let Some(d) = (b[i] as char).to_digit(16) else {
-                return Some(unicode_error(b, start, i, message));
+                return Err(unicode_error(b, start, i, message));
             };
             ch = ch.wrapping_mul(16).wrapping_add(d);
             i += 1;
         }
         if ch > 0x10FFFF {
-            return Some(unicode_error(b, start, i, "illegal Unicode character"));
+            return Err(unicode_error(b, start, i, "illegal Unicode character"));
         }
     }
-    None
+    Ok(Decoded { buf, first_invalid })
 }
 
-/// `_PyBytes_DecodeEscape2`: the error message, if decoding fails.
-fn bytes_escape_error(s: &[u8]) -> Option<String> {
+/// `_PyBytes_DecodeEscape2`: Err is the error message when decoding fails.
+fn decode_bytes(s: &[u8]) -> Result<Decoded, String> {
+    let mut first_invalid = None;
     let mut i = 0;
     while i < s.len() {
         if s[i] != b'\\' {
@@ -164,22 +187,107 @@ fn bytes_escape_error(s: &[u8]) -> Option<String> {
         let backslash = i;
         i += 1;
         if i == s.len() {
-            return Some("(value error) Trailing \\ in string".into());
+            return Err("(value error) Trailing \\ in string".into());
         }
         let c = s[i];
         i += 1;
-        if c == b'x' {
-            let hex = |k: usize| s.get(k).is_some_and(|d| d.is_ascii_hexdigit());
-            if i + 1 < s.len() && hex(i) && hex(i + 1) {
-                i += 2;
-                continue;
+        match c {
+            b'x' => {
+                let hex = |k: usize| s.get(k).is_some_and(|d| d.is_ascii_hexdigit());
+                if i + 1 < s.len() && hex(i) && hex(i + 1) {
+                    i += 2;
+                    continue;
+                }
+                return Err(format!(
+                    "(value error) invalid \\x escape at position {backslash}"
+                ));
             }
-            return Some(format!(
-                "(value error) invalid \\x escape at position {backslash}"
-            ));
+            b'0'..=b'7' => {
+                let mut value = u32::from(c - b'0');
+                let mut k = 0;
+                while k < 2 && i < s.len() && (b'0'..=b'7').contains(&s[i]) {
+                    value = value * 8 + u32::from(s[i] - b'0');
+                    i += 1;
+                    k += 1;
+                }
+                if value > 0o377 && first_invalid.is_none() {
+                    first_invalid = Some(i - 3);
+                }
+            }
+            c if VALID_ESCAPES.contains(&c) => {}
+            _ => {
+                if first_invalid.is_none() {
+                    first_invalid = Some(i - 1);
+                }
+            }
         }
     }
-    None
+    Ok(Decoded {
+        buf: s.to_vec(),
+        first_invalid,
+    })
+}
+
+/// `warn_invalid_escape_sequence`: warn about `decoded`'s first invalid escape, as
+/// raised against token `index`. Err when the filters make it an error.
+fn warn_invalid_escape(p: &mut Parser, decoded: &Decoded, index: usize) -> Result<(), ()> {
+    if p.call_invalid_rules {
+        return Ok(());
+    }
+    let Some(at) = decoded.first_invalid else {
+        return Ok(());
+    };
+    let buf = &decoded.buf;
+    let c = buf[at];
+    if matches!(p.ty(index), Ty::FstringMiddle | Ty::FstringEnd) && matches!(c, b'{' | b'}') {
+        // The tokenizer has already warned about these.
+        return Ok(());
+    }
+    let msg = if (b'4'..=b'7').contains(&c) {
+        let digits = String::from_utf8_lossy(&buf[at..(at + 3).min(buf.len())]).into_owned();
+        format!("invalid octal escape sequence '\\{digits}'")
+    } else {
+        format!("invalid escape sequence '\\{}'", char::from(c))
+    };
+    let token = p.token(index);
+    let (token_line, token_col) = (token.lineno, token.col_offset);
+    let mut lineno = token_line;
+    let mut col = token_col;
+    for &b in &buf[..at] {
+        if b == b'\n' {
+            lineno += 1;
+            col = 0;
+        } else {
+            col += 1;
+        }
+    }
+    if lineno == token_line {
+        let text = p.text(index);
+        let first = text.first().copied().filter(|q| matches!(q, b'\'' | b'"'));
+        if let Some(quote) = first {
+            col += text
+                .iter()
+                .take_while(|&&b| matches!(b, b'\'' | b'"'))
+                .filter(|&&b| b == quote)
+                .count() as i64;
+        }
+    }
+    match p.ctx.policy.action(&msg, lineno) {
+        Action::Ignore => Ok(()),
+        Action::Error => {
+            p.known_err_token = Some(index);
+            p.raise_at(i64::from(lineno), col, msg);
+            Err(())
+        }
+        action => {
+            p.warnings.push(SyntaxWarning {
+                lineno,
+                msg,
+                action,
+            });
+            Ok(())
+        }
+    }
 }
 
 /// The body of a string token, without prefix and quotes, plus (bytes, raw) flags.
@@ -218,17 +326,31 @@ pub(super) fn constant_from_string(p: &mut Parser, token: &V) -> V {
             return V::Null;
         }
         if !raw {
-            if let Some(msg) = bytes_escape_error(s) {
-                p.raise_error(false, msg);
-                return V::Null;
+            match decode_bytes(s) {
+                Ok(decoded) => {
+                    if warn_invalid_escape(p, &decoded, *index).is_err() {
+                        return V::Null;
+                    }
+                }
+                Err(msg) => {
+                    p.raise_error(false, msg);
+                    return V::Null;
+                }
             }
         }
         return V::node("Constant", vec![V::Ident("bytes")], pos);
     }
     if !raw {
-        if let Some(msg) = unicode_escape_error(s) {
-            p.raise_error(false, msg);
-            return V::Null;
+        match decode_unicode(s) {
+            Ok(decoded) => {
+                if warn_invalid_escape(p, &decoded, *index).is_err() {
+                    return V::Null;
+                }
+            }
+            Err(msg) => {
+                p.raise_error(false, msg);
+                return V::Null;
+            }
         }
     }
     V::node("Constant", vec![V::Ident("str")], pos)
@@ -287,9 +409,21 @@ pub(super) fn joined_str(p: &mut Parser, start: &V, parts: &V, end: &V) -> V {
         if raw || !text.contains(&b'\\') {
             continue;
         }
-        if let Some(msg) = unicode_escape_error(text) {
-            p.raise_error(false, msg);
-            return V::Null;
+        // `_PyPegen_decode_fstring_part` reports against the closing token.
+        let reported = match end {
+            V::Tok(i) => *i,
+            _ => index,
+        };
+        match decode_unicode(text) {
+            Ok(decoded) => {
+                if warn_invalid_escape(p, &decoded, reported).is_err() {
+                    return V::Null;
+                }
+            }
+            Err(msg) => {
+                p.raise_error(false, msg);
+                return V::Null;
+            }
         }
     }
     let pos = match (pos_of(p, start), pos_of(p, end)) {
@@ -307,11 +441,18 @@ pub(super) fn joined_str(p: &mut Parser, start: &V, parts: &V, end: &V) -> V {
 pub(super) fn decoded_constant(p: &mut Parser, token: &V) -> V {
     let V::Tok(index) = token else { return V::Null };
     let text = p.text(*index).to_vec();
-    if let Some(msg) = unicode_escape_error(&text) {
-        // CPython lets the UnicodeDecodeError itself escape here; a SyntaxError is
-        // the closest this port can say.
-        p.raise_error(false, msg);
-        return V::Null;
+    match decode_unicode(&text) {
+        Ok(decoded) => {
+            if warn_invalid_escape(p, &decoded, *index).is_err() {
+                return V::Null;
+            }
+        }
+        Err(msg) => {
+            // CPython lets the UnicodeDecodeError itself escape here; a SyntaxError
+            // is the closest this port can say.
+            p.raise_error(false, msg);
+            return V::Null;
+        }
     }
     V::node("Constant", vec![V::Ident("str")], pos_of(p, token))
 }

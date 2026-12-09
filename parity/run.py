@@ -7,8 +7,9 @@ Every scenario materialises a file tree into two fresh temp dirs, runs the
 reference in one and the candidate in the other with identical argv, env and cwd,
 and compares exit code, stdout, stderr and the resulting file tree byte for byte.
 Normalised: the elapsed time in the summary line, the temp dir path, and the order
-in which *files* appear in JSON arrays and in --statistics' leading error lines --
-the reference processes files in hash-random order (see _canonical_order).
+in which *files* appear in JSON arrays, in --statistics' leading error lines and in
+the SyntaxWarnings on stderr -- the reference processes files in hash-random order
+(see _canonical_order and _sorted_warnings).
 
     uv run python parity/run.py --candidate target/release/noprim
     uv run python parity/run.py --candidate ... -k baseline/ -k 'cli/help/*'
@@ -474,6 +475,34 @@ def _canonical_order(text: str) -> str:
     return "\n".join(_sorted_json_arrays(_sorted_error_lines(lines)))
 
 
+# SyntaxWarnings print as ast.parse raises them, so on stderr they follow the same
+# hash-random file order: each is a header line plus an optional indented source
+# line. Runs of them are regrouped by file, in path order, each file's own warnings
+# keeping their order.
+WARNING_LINE = re.compile(r"^(?P<path>.*):\d+: [A-Za-z]*Warning: ")
+
+
+def _sorted_warnings(text: str) -> str:
+    lines = text.split("\n")
+    out: list[str] = []
+    index = 0
+    while index < len(lines):
+        if not WARNING_LINE.match(lines[index]):
+            out.append(lines[index])
+            index += 1
+            continue
+        blocks: list[tuple[str, list[str]]] = []
+        while index < len(lines) and (found := WARNING_LINE.match(lines[index])):
+            end = index + 1
+            if end < len(lines) and lines[end].startswith("  "):
+                end += 1
+            blocks.append((found["path"], lines[index:end]))
+            index = end
+        for _, block in sorted(blocks, key=lambda pair: pair[0]):
+            out.extend(block)
+    return "\n".join(out)
+
+
 def _decoded(raw: bytes) -> str:
     return raw.decode("utf-8", errors="backslashreplace")
 
@@ -551,7 +580,7 @@ def _invoke(program: Program, step: Step, root: Path) -> Invocation:
     return Invocation(
         exit_code=exit_code,
         stdout=_canonical_order(_normalised(_decoded(stdout), root)),
-        stderr=_normalised(_decoded(stderr), root),
+        stderr=_sorted_warnings(_normalised(_decoded(stderr), root)),
         tree=_snapshot(root),
     )
 

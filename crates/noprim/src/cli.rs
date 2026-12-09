@@ -40,6 +40,13 @@ pub struct Output {
 
 /// Runs the CLI and returns the exit code.
 pub fn run(args: Vec<OsString>) -> i32 {
+    // The interpreter applies PYTHONWARNINGS at startup, complaining about bad options
+    // before anything else runs.
+    let pythonwarnings =
+        std::env::var_os("PYTHONWARNINGS").map(|v| v.to_string_lossy().into_owned());
+    for complaint in crate::parse::configure_warnings(pythonwarnings.as_deref()) {
+        eprintln!("{complaint}");
+    }
     let env = Environment::from_process();
     let args: Vec<String> = args
         .into_iter()

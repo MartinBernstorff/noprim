@@ -14,6 +14,7 @@ use super::actions;
 use super::errors::Ctx;
 use super::grammar::{FILE_RULE, KEYWORDS, RULES};
 use super::tokenizer::{Kind, Token};
+use super::warnings::SyntaxWarning;
 use super::SyntaxFailure;
 
 pub(super) struct Rule {
@@ -227,6 +228,10 @@ pub(super) struct Parser<'a> {
     pub call_invalid_rules: bool,
     pub barry: bool,
     pub known_err_token: Option<usize>,
+    /// Warnings in the order CPython raises them; tokenizer warnings are raised as
+    /// their token is fetched, string warnings as the first pass decodes literals.
+    pub warnings: Vec<SyntaxWarning>,
+    next_tokenizer_warning: usize,
     memo: FxMap<MemoKey, (Option<V>, usize)>,
     cache: FxMap<CacheKey, (Option<V>, usize)>,
     level: usize,
@@ -254,6 +259,8 @@ impl<'a> Parser<'a> {
             call_invalid_rules: false,
             barry: false,
             known_err_token: None,
+            warnings: Vec::new(),
+            next_tokenizer_warning: 0,
             memo: FxMap::default(),
             cache: FxMap::default(),
             level: 0,
@@ -280,6 +287,7 @@ impl<'a> Parser<'a> {
         }
         let index = self.fill;
         self.fill += 1;
+        self.flush_tokenizer_warnings(index + 1);
         if self.ty(index) == Ty::Error {
             let failure = self
                 .ctx
@@ -291,6 +299,18 @@ impl<'a> Parser<'a> {
             return false;
         }
         true
+    }
+
+    /// Emit the warnings raised while lexing the tokens before index `upto`.
+    fn flush_tokenizer_warnings(&mut self, upto: usize) {
+        let pending = &self.ctx.toks.warnings;
+        while let Some((index, warning)) = pending.get(self.next_tokenizer_warning) {
+            if *index >= upto {
+                break;
+            }
+            self.warnings.push(warning.clone());
+            self.next_tokenizer_warning += 1;
+        }
     }
 
     /// Record an error unless one is already set (`_PyPegen_raise_error*` bail out).
@@ -307,7 +327,10 @@ impl<'a> Parser<'a> {
 
     /// `RAISE_ERROR_KNOWN_LOCATION` with a byte column already adjusted by +1.
     pub fn raise_at(&mut self, lineno: i64, byte_col: i64, msg: String) {
-        let column = self.ctx.char_offset(lineno as u32, byte_col);
+        let current = self.token(self.fill.saturating_sub(1)).end_lineno;
+        let column = self
+            .ctx
+            .char_offset_or_current(lineno as u32, current, byte_col);
         let failure = self.ctx.failure(lineno as u32, column, msg);
         self.raise_raw(failure, false);
     }
@@ -752,8 +775,13 @@ impl<'a> Parser<'a> {
 }
 
 /// `_PyPegen_run_parser` for `file_input`: `Ok(())` when CPython accepts.
-pub(super) fn run(ctx: &Ctx) -> Result<(), Raised> {
+pub(super) fn run(ctx: &Ctx) -> (Result<(), Raised>, Vec<SyntaxWarning>) {
     let mut p = Parser::new(ctx);
+    let verdict = run_passes(&mut p);
+    (verdict, p.warnings)
+}
+
+fn run_passes(p: &mut Parser) -> Result<(), Raised> {
     let first = p.rule(FILE_RULE);
     if first.is_some() && !p.error_indicator {
         return Ok(());
@@ -769,7 +797,7 @@ pub(super) fn run(ctx: &Ctx) -> Result<(), Raised> {
     if !p.error_indicator {
         p.rule(FILE_RULE);
     }
-    Err(set_syntax_error(&mut p, last_token))
+    Err(set_syntax_error(p, last_token))
 }
 
 /// `_Pypegen_set_syntax_error`.
@@ -797,7 +825,9 @@ fn set_syntax_error(p: &mut Parser, last_token: usize) -> Raised {
 }
 
 /// `_PyPegen_tokenize_full_source_to_check_for_errors`.
-fn full_scan(p: &Parser, error: Raised) -> Raised {
+fn full_scan(p: &mut Parser, error: Raised) -> Raised {
+    // Lexing the rest of the file raises the rest of the tokenizer's warnings.
+    p.flush_tokenizer_warnings(usize::MAX);
     let Some(failure) = &p.ctx.toks.failure else {
         return error;
     };

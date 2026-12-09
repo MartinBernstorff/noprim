@@ -5,6 +5,7 @@
 //! offset from the start of the physical line, and -1 when CPython records none.
 
 use super::unicode_tables::{PRINTABLE, XID_CONTINUE, XID_START};
+use super::warnings::{Action, Policy, SyntaxWarning};
 
 const EOF: i32 = -1;
 const TABSIZE: i32 = 8;
@@ -92,6 +93,8 @@ pub(crate) struct Failure {
 }
 
 pub(crate) struct Tokens {
+    /// SyntaxWarnings raised while lexing, with the index of the token being lexed.
+    pub warnings: Vec<(usize, SyntaxWarning)>,
     pub buf: Vec<u8>,
     /// Length of `buf` without the newline the tokenizer appends to unterminated input:
     /// error lines are re-read from the file, which does not have it.
@@ -101,6 +104,47 @@ pub(crate) struct Tokens {
 }
 
 impl Tokens {
+    /// Whether parsing could raise any SyntaxWarning: the tokenizer raised one, or a
+    /// literal holds an escape that may be invalid. Over-approximates the latter.
+    pub fn may_warn(&self) -> bool {
+        if !self.warnings.is_empty() {
+            return true;
+        }
+        self.tokens.iter().any(|t| {
+            let text = t.text(&self.buf);
+            let prefix: Vec<u8> = text
+                .iter()
+                .take_while(|b| b.is_ascii_alphabetic())
+                .map(u8::to_ascii_lowercase)
+                .collect();
+            let bytes = prefix.contains(&b'b');
+            match t.kind {
+                Kind::String if prefix.contains(&b'r') => false,
+                Kind::String | Kind::FStringMiddle => text.windows(2).any(|pair| {
+                    pair[0] == b'\\'
+                        && match pair[1] {
+                            b'\n'
+                            | b'\\'
+                            | b'\''
+                            | b'"'
+                            | b'a'
+                            | b'b'
+                            | b'f'
+                            | b'n'
+                            | b'r'
+                            | b't'
+                            | b'v'
+                            | b'x'
+                            | b'0'..=b'3' => false,
+                            b'u' | b'U' | b'N' => bytes,
+                            _ => true,
+                        }
+                }),
+                _ => false,
+            }
+        })
+    }
+
     /// Whether a decimal integer literal exceeds CPython's 4300-digit conversion limit,
     /// which only the parser's number handling rejects.
     pub fn has_oversized_int(&self) -> bool {
@@ -177,6 +221,9 @@ struct Lexer {
     parens: Vec<(u8, u32, i64)>,
     modes: Vec<Mode>,
     raised: Option<Raised>,
+    policy: Policy,
+    token_index: usize,
+    warnings: Vec<(usize, SyntaxWarning)>,
 }
 
 /// `_PyTokenizer_translate_newlines` with `exec_input`: CRLF and CR become LF, and a
@@ -300,7 +347,7 @@ fn three_chars(c1: i32, c2: i32, c3: i32) -> bool {
 type Step = Result<Kind, ()>;
 
 impl Lexer {
-    fn new(buf: Vec<u8>) -> Lexer {
+    fn new(buf: Vec<u8>, policy: Policy) -> Lexer {
         Lexer {
             buf,
             cur: 0,
@@ -322,6 +369,9 @@ impl Lexer {
             parens: Vec::new(),
             modes: vec![Mode::regular()],
             raised: None,
+            policy,
+            token_index: 0,
+            warnings: Vec::new(),
         }
     }
 
@@ -397,6 +447,26 @@ impl Lexer {
         self.error_known(None, msg.into())
     }
 
+    /// `_PyTokenizer_parser_warn`: true when the filters turn it into an error.
+    fn warn(&mut self, msg: String) -> bool {
+        let lineno = self.lineno;
+        match self.policy.action(&msg, lineno) {
+            Action::Error => true,
+            Action::Ignore => false,
+            action => {
+                self.warnings.push((
+                    self.token_index,
+                    SyntaxWarning {
+                        lineno,
+                        msg,
+                        action,
+                    },
+                ));
+                false
+            }
+        }
+    }
+
     fn indent_error(&mut self) -> Step {
         self.done = Done::TabSpace;
         self.cur = self.inp;
@@ -437,7 +507,13 @@ impl Lexer {
             _ => false,
         };
         if r {
-            // CPython warns here ("invalid decimal literal"); warnings are not errors.
+            self.backup(c);
+            let msg = format!("invalid {kind} literal");
+            if self.warn(msg.clone()) {
+                let _ = self.error(msg);
+                return Err(());
+            }
+            self.nextc();
             return Ok(());
         }
         if c < 128 && is_ident_char(c) {
@@ -1244,6 +1320,12 @@ impl Lexer {
                     peek = self.nextc();
                 }
                 if peek == b'{' as i32 || peek == b'}' as i32 {
+                    if !mode.raw {
+                        let msg = format!("invalid escape sequence '\\{}'", ch(peek));
+                        if self.warn(msg.clone()) {
+                            return self.error(msg);
+                        }
+                    }
                     self.backup(peek);
                     continue;
                 }
@@ -1266,13 +1348,14 @@ impl Lexer {
 }
 
 /// Tokenize `source` the way CPython's parser would see it, stopping at the first error.
-pub(crate) fn tokenize(source: &str) -> Tokens {
+pub(crate) fn tokenize(source: &str, policy: Policy) -> Tokens {
     let buf = translate_newlines(source);
     let ends_open = !source.is_empty() && !source.ends_with('\n') && !source.ends_with('\r');
     let source_len = buf.len() - usize::from(ends_open);
-    let mut lexer = Lexer::new(buf);
+    let mut lexer = Lexer::new(buf, policy);
     let mut tokens = Vec::new();
     loop {
+        lexer.token_index = tokens.len();
         let (step, span, first_lineno) = lexer.get();
         let kind = step.unwrap_or(Kind::Error);
         let is_string = matches!(kind, Kind::String | Kind::FStringMiddle);
@@ -1300,6 +1383,7 @@ pub(crate) fn tokenize(source: &str) -> Tokens {
         match kind {
             Kind::EndMarker => {
                 return Tokens {
+                    warnings: std::mem::take(&mut lexer.warnings),
                     source_len,
                     buf: lexer.buf,
                     tokens,
@@ -1317,6 +1401,7 @@ pub(crate) fn tokenize(source: &str) -> Tokens {
                     cur_from_buf: lexer.cur as i64 - lexer.buf_start as i64,
                 };
                 return Tokens {
+                    warnings: std::mem::take(&mut lexer.warnings),
                     source_len,
                     buf: lexer.buf,
                     tokens,

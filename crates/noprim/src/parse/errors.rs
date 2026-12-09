@@ -3,45 +3,33 @@
 
 use super::peg;
 use super::tokenizer::{char_count, Done, Failure, Tokens};
+use super::warnings::{Policy, SyntaxWarning};
 use super::SyntaxFailure;
 
 pub(super) struct Ctx<'a> {
     pub toks: &'a Tokens,
+    pub policy: &'a Policy,
 }
 
 impl Ctx<'_> {
-    /// Line `lineno` of the input, newline included, as CPython re-reads it for errors.
-    fn line(&self, lineno: u32) -> &[u8] {
-        let buf = &self.toks.buf[..self.toks.source_len];
-        if lineno == 0 {
-            return &[];
-        }
-        let mut start = 0;
-        for _ in 1..lineno {
-            match buf[start..].iter().position(|&b| b == b'\n') {
-                Some(i) => start += i + 1,
-                None => return &[],
-            }
-        }
-        let end = buf[start..]
-            .iter()
-            .position(|&b| b == b'\n')
-            .map_or(buf.len(), |i| start + i + 1);
-        &buf[start..end]
+    /// Line `lineno` of the input, newline included, as CPython re-reads it for errors
+    /// from the file; `None` past its last line.
+    fn file_line(&self, lineno: u32) -> Option<&[u8]> {
+        line_of(&self.toks.buf[..self.toks.source_len], lineno)
     }
 
     /// `_PyPegen_byte_offset_to_character_offset` against line `lineno`.
     pub fn char_offset(&self, lineno: u32, byte_offset: i64) -> i64 {
-        let line = self.line(lineno);
-        let len = line.len() as i64;
-        let col = byte_offset.min(len + 1);
-        if col < 0 {
-            return col;
+        offset_in(self.file_line(lineno).unwrap_or(&[]), byte_offset)
+    }
+
+    /// As `char_offset`, but where the file has no line `lineno` CPython measures
+    /// against the line the tokenizer is on, which is line `current` of its buffer.
+    pub fn char_offset_or_current(&self, lineno: u32, current: u32, byte_offset: i64) -> i64 {
+        match self.file_line(lineno) {
+            Some(line) => offset_in(line, byte_offset),
+            None => offset_in(line_of(&self.toks.buf, current).unwrap_or(&[]), byte_offset),
         }
-        if col > len {
-            return char_count(line) + 1;
-        }
-        char_count(&line[..col as usize])
     }
 
     pub fn failure(&self, line: u32, column: i64, msg: impl Into<String>) -> SyntaxFailure {
@@ -122,8 +110,42 @@ impl Ctx<'_> {
     }
 }
 
+fn line_of(buf: &[u8], lineno: u32) -> Option<&[u8]> {
+    if lineno == 0 {
+        return None;
+    }
+    let mut start = 0;
+    for _ in 1..lineno {
+        start += buf[start..].iter().position(|&b| b == b'\n')? + 1;
+    }
+    if start >= buf.len() {
+        return None;
+    }
+    let end = buf[start..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(buf.len(), |i| start + i + 1);
+    Some(&buf[start..end])
+}
+
+fn offset_in(line: &[u8], byte_offset: i64) -> i64 {
+    let len = line.len() as i64;
+    let col = byte_offset.min(len + 1);
+    if col < 0 {
+        return col;
+    }
+    if col > len {
+        return char_count(line) + 1;
+    }
+    char_count(&line[..col as usize])
+}
+
 /// CPython's verdict on the tokenized source: `None` when `ast.parse` accepts it.
-pub(super) fn diagnose(toks: &Tokens) -> Option<SyntaxFailure> {
-    let ctx = Ctx { toks };
-    peg::run(&ctx).err().map(|raised| raised.failure)
+pub(super) fn diagnose(
+    toks: &Tokens,
+    policy: &Policy,
+) -> (Option<SyntaxFailure>, Vec<SyntaxWarning>) {
+    let ctx = Ctx { toks, policy };
+    let (verdict, warnings) = peg::run(&ctx);
+    (verdict.err().map(|raised| raised.failure), warnings)
 }

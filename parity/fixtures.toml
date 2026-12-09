@@ -737,3 +737,24 @@ def inside(x: str) -> None: ...
 "top.py" = '''
 def top(x: str) -> None: ...
 '''
+
+# Every kind of SyntaxWarning ast.parse raises (see scenarios/warnings.toml).
+[fixture.warns.files]
+"w.py" = '''
+import re
+P = re.compile("\d+")
+Q = "\d" + "\d"
+x = 1if True else 2
+y = f"\{{x}}"
+z = b"\q"
+w = """
+\q"""
+v = "\777"
+u = [0x1for x in y]
+s = rf"{x:\d}"
+t = f"""
+abc\d{x}
+"""
+assert (x, "no compiler warnings")
+r = x is 1
+'''

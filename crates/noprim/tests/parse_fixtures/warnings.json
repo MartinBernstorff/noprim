@@ -1,0 +1,1720 @@
+{
+"x = 1if y else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = [0x1for x in y]\n": [
+[
+[
+1,
+"invalid hexadecimal literal"
+]
+],
+[
+1,
+9,
+"invalid hexadecimal literal"
+]
+],
+"x = '\\q'\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\q'"
+]
+],
+"x = b'\\q'\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\q'"
+]
+],
+"x = 1 if 1else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+10,
+"invalid decimal literal"
+]
+],
+"x = [1for x in y]\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+6,
+"invalid decimal literal"
+]
+],
+"x = '\\777'\n": [
+[
+[
+1,
+"invalid octal escape sequence '\\777'"
+]
+],
+[
+1,
+6,
+"invalid octal escape sequence '\\777'"
+]
+],
+"P = re.compile(\"\\d+\")\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+17,
+"invalid escape sequence '\\d'"
+]
+],
+"Q = \"\\d\" + \"\\d\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+],
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\" \"\\w\" \"\\s\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+],
+[
+1,
+"invalid escape sequence '\\w'"
+],
+[
+1,
+"invalid escape sequence '\\s'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = 1if True else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = 0x1for x in y\n": [
+[
+[
+1,
+"invalid hexadecimal literal"
+]
+],
+[
+1,
+8,
+"invalid hexadecimal literal"
+]
+],
+"x = 0o7and 1\n": [
+[
+[
+1,
+"invalid octal literal"
+]
+],
+[
+1,
+7,
+"invalid octal literal"
+]
+],
+"x = 0b1or 1\n": [
+[
+[
+1,
+"invalid binary literal"
+]
+],
+[
+1,
+7,
+"invalid binary literal"
+]
+],
+"x = 1_0if y else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+7,
+"invalid decimal literal"
+]
+],
+"x = 1.5if y else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+7,
+"invalid decimal literal"
+]
+],
+"x = 1e5if y else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+7,
+"invalid decimal literal"
+]
+],
+"x = 1jif y else 2\n": [
+[
+[
+1,
+"invalid imaginary literal"
+]
+],
+[
+1,
+6,
+"invalid imaginary literal"
+]
+],
+"x = 1in y\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = 1is y\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = 1not in y\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"y = f\"\\{{x}}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+8,
+"invalid escape sequence '\\{'"
+]
+],
+"y = f\"\\{x}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+8,
+"invalid escape sequence '\\{'"
+]
+],
+"y = f\"\\}}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\}'"
+]
+],
+[
+1,
+8,
+"invalid escape sequence '\\}'"
+]
+],
+"y = f\"\\d{x}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+13,
+"invalid escape sequence '\\d'"
+]
+],
+"y = f\"{x}\\d\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+13,
+"invalid escape sequence '\\d'"
+]
+],
+"y = f\"{x:\\d}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+10,
+"invalid escape sequence '\\d'"
+]
+],
+"y = rf\"{x:\\d}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+11,
+"invalid escape sequence '\\d'"
+]
+],
+"y = f\"\"\"\nabc\n\\d{x}\n\"\"\"\n": [
+[
+[
+6,
+"invalid escape sequence '\\d'"
+]
+],
+[
+6,
+1,
+"invalid escape sequence '\\d'"
+]
+],
+"y = f\"\"\"\\d\n{x}\n\"\"\"\n": [
+[
+[
+3,
+"invalid escape sequence '\\d'"
+]
+],
+[
+3,
+4,
+"invalid escape sequence '\\d'"
+]
+],
+"z = b\"\\q\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\q'"
+]
+],
+"z = b\"\\N{BULLET}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\N'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\N'"
+]
+],
+"z = b\"\\777\"\n": [
+[
+[
+1,
+"invalid octal escape sequence '\\777'"
+]
+],
+[
+1,
+5,
+"invalid octal escape sequence '\\777'"
+]
+],
+"w = \"\"\"\n\\q\"\"\"\n": [
+[
+[
+2,
+"invalid escape sequence '\\q'"
+]
+],
+[
+2,
+1,
+"invalid escape sequence '\\q'"
+]
+],
+"w = \"\"\"\nabc\n   \\q\"\"\"\n": [
+[
+[
+3,
+"invalid escape sequence '\\q'"
+]
+],
+[
+3,
+4,
+"invalid escape sequence '\\q'"
+]
+],
+"w = 'x\\\n\\q'\n": [
+[
+[
+2,
+"invalid escape sequence '\\q'"
+]
+],
+[
+2,
+1,
+"invalid escape sequence '\\q'"
+]
+],
+"v = \"\\777\"\n": [
+[
+[
+1,
+"invalid octal escape sequence '\\777'"
+]
+],
+[
+1,
+6,
+"invalid octal escape sequence '\\777'"
+]
+],
+"v = \"\\400\"\n": [
+[
+[
+1,
+"invalid octal escape sequence '\\400'"
+]
+],
+[
+1,
+6,
+"invalid octal escape sequence '\\400'"
+]
+],
+"v = \"\\8\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\8'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\8'"
+]
+],
+"v = \"\\9\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\9'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\9'"
+]
+],
+"v = \"é\\d\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+11,
+"invalid escape sequence '\\d'"
+]
+],
+"v = \"€€€\\q\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+13,
+"invalid escape sequence '\\q'"
+]
+],
+"v = u\"\\q\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\q'"
+]
+],
+"v = \"\\q\" \"\\x41\" \"\\N{BULLET}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\q'"
+]
+],
+"v = \"\\N{BULLET}\\q\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+16,
+"invalid escape sequence '\\q'"
+]
+],
+"v = \"\\q\\w\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\q'"
+]
+],
+"v = \"\\q\"\nw = \"\\q\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\q'"
+],
+[
+2,
+"invalid escape sequence '\\q'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\q'"
+]
+],
+"def f():\n    \"\"\"Doc with \\d.\"\"\"\n": [
+[
+[
+2,
+"invalid escape sequence '\\d'"
+]
+],
+[
+2,
+17,
+"invalid escape sequence '\\d'"
+]
+],
+"class C:\n    pattern = \"\\s+\"\n": [
+[
+[
+2,
+"invalid escape sequence '\\s'"
+]
+],
+[
+2,
+16,
+"invalid escape sequence '\\s'"
+]
+],
+"x = \"\\d\"\nif x\n    pass\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\"\n  y = 1\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = (1if y else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+6,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\"\ny = 1if True else 2\nz = (\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+],
+[
+2,
+"invalid decimal literal"
+]
+],
+[
+2,
+5,
+"invalid decimal literal"
+]
+],
+"x = 1 2\ny = 1if True else 2\n": [
+[
+[
+2,
+"invalid decimal literal"
+]
+],
+[
+2,
+5,
+"invalid decimal literal"
+]
+],
+"x = 1if True else 2\nx = 1 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\"\nx = 1 2\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\" 1\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = 1if x else 2\nz = 0777\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\"\nz = 0777\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+2,
+5,
+"leading zeros in decimal integer literals are not permitted; use an 0o prefix for octal integers"
+]
+],
+"x = 1if x else 2\n\tif y:\n        pass\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\"\nprint \"hi\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\"\nf(**k, *a)\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = f\"{1if x else 2}\"\n": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+8,
+"invalid decimal literal"
+]
+],
+"x = f\"{\"\\d\"}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+9,
+"invalid escape sequence '\\d'"
+]
+],
+"x = f\"{x!r:\\d}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+12,
+"invalid escape sequence '\\d'"
+]
+],
+"x = f\"\\{6}\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+8,
+"invalid escape sequence '\\{'"
+]
+],
+"x = \"\\d\"  # comment\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = (\n    \"\\d\"\n    \"\\w\"\n)\n": [
+[
+[
+2,
+"invalid escape sequence '\\d'"
+],
+[
+3,
+"invalid escape sequence '\\w'"
+]
+],
+[
+2,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\\n\\d\"\n": [
+[
+[
+2,
+"invalid escape sequence '\\d'"
+]
+],
+[
+2,
+1,
+"invalid escape sequence '\\d'"
+]
+],
+"x = 1if 1else 2\n": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\"\f\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"\fx = \"\\d\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+7,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\";\t\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = 1;\\\ny = \"\\d\"\n": [
+[
+[
+2,
+"invalid escape sequence '\\d'"
+]
+],
+[
+2,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"match x:\n    case \"\\d\":\n        pass\n": [
+[
+[
+2,
+"invalid escape sequence '\\d'"
+]
+],
+[
+2,
+11,
+"invalid escape sequence '\\d'"
+]
+],
+"x: \"\\d\" = 1\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\d'"
+]
+],
+"def f(x=\"\\d\"): pass\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+10,
+"invalid escape sequence '\\d'"
+]
+],
+"x = lambda: \"\\d\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+14,
+"invalid escape sequence '\\d'"
+]
+],
+"x = [y for y in \"\\d\"]\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+18,
+"invalid escape sequence '\\d'"
+]
+],
+"x = {\"\\d\": 1}\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+7,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"\\d\"[0]\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\d'"
+]
+],
+"x = \"a\" \"\\d\" b\"x\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+10,
+"invalid escape sequence '\\d'"
+]
+],
+"x = b\"\\d\" \"a\"\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+5,
+"invalid escape sequence '\\d'"
+]
+],
+"x = 1if True else \"\\d\"\n": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid escape sequence '\\d'"
+]
+],
+[
+1,
+5,
+"invalid decimal literal"
+]
+],
+"x = \"\\d\" if 1else 2\n": [
+[
+[
+1,
+"invalid escape sequence '\\d'"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+13,
+"invalid decimal literal"
+]
+],
+"'\\e' is 0": [
+[
+[
+1,
+"invalid escape sequence '\\e'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\e'"
+]
+],
+"'\\e'": [
+[
+[
+1,
+"invalid escape sequence '\\e'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\e'"
+]
+],
+"'\\e' + (": [
+[
+[
+1,
+"invalid escape sequence '\\e'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\e'"
+]
+],
+"'\\e' 1": [
+[
+[
+1,
+"invalid escape sequence '\\e'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\e'"
+]
+],
+"if 9<9<9and 9or 9:9": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+8,
+"invalid decimal literal"
+]
+],
+"if 9<9<9and 9or 9or 9:9": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+8,
+"invalid decimal literal"
+]
+],
+"if 9<9<9and 9or 9or 9or 9:9": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+8,
+"invalid decimal literal"
+]
+],
+"if 9<9<9and 9or 9or 9or 9or 9:9": [
+[
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+],
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+8,
+"invalid decimal literal"
+]
+],
+"\"\\Xhh\" \\": [
+[
+[
+1,
+"invalid escape sequence '\\X'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\X'"
+]
+],
+"f\"{F():¯\\_(ツ)_/¯}\"": [
+[
+[
+1,
+"invalid escape sequence '\\_'"
+]
+],
+[
+1,
+15,
+"invalid escape sequence '\\_'"
+]
+],
+"f'\\{6*7}'": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\{'"
+]
+],
+"f'\\g'": [
+[
+[
+1,
+"invalid escape sequence '\\g'"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\g'"
+]
+],
+"f'\\{{\\}}'": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+],
+[
+1,
+"invalid escape sequence '\\}'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\{'"
+]
+],
+"f'\\{{'": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\{'"
+]
+],
+"f'\\{{{1+1}'": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\{'"
+]
+],
+"f'\\}}{1+1}'": [
+[
+[
+1,
+"invalid escape sequence '\\}'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\}'"
+]
+],
+"f'{1+1}\\}}'": [
+[
+[
+1,
+"invalid escape sequence '\\}'"
+]
+],
+[
+1,
+9,
+"invalid escape sequence '\\}'"
+]
+],
+"b\"\\N{OX}\"=b'\\\\N{OX}'": [
+[
+[
+1,
+"invalid escape sequence '\\N'"
+]
+],
+[
+1,
+1,
+"invalid escape sequence '\\N'"
+]
+],
+"f'{b\"\\N{OX}\"=}'": [
+[
+[
+1,
+"invalid escape sequence '\\N'"
+]
+],
+[
+1,
+4,
+"invalid escape sequence '\\N'"
+]
+],
+"print(f'\\{1}')": [
+[
+[
+1,
+"invalid escape sequence '\\{'"
+]
+],
+[
+1,
+10,
+"invalid escape sequence '\\{'"
+]
+],
+"[0x1ffor x in ()]": [
+[
+[
+1,
+"invalid hexadecimal literal"
+]
+],
+[
+1,
+6,
+"invalid hexadecimal literal"
+]
+],
+"[0x1for x in ()]": [
+[
+[
+1,
+"invalid hexadecimal literal"
+]
+],
+[
+1,
+5,
+"invalid hexadecimal literal"
+]
+],
+"[0xfor x in ()]": [
+[
+[
+1,
+"invalid hexadecimal literal"
+]
+],
+[
+1,
+4,
+"invalid hexadecimal literal"
+]
+],
+"1 if 1else 0": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+6,
+"invalid decimal literal"
+]
+],
+"1 if 0else 0": [
+[
+[
+1,
+"invalid decimal literal"
+]
+],
+[
+1,
+6,
+"invalid decimal literal"
+]
+],
+"0b1and 2": [
+[
+[
+1,
+"invalid binary literal"
+]
+],
+[
+1,
+3,
+"invalid binary literal"
+]
+],
+"'''\n\\z'''": [
+[
+[
+2,
+"invalid escape sequence '\\z'"
+]
+],
+[
+2,
+1,
+"invalid escape sequence '\\z'"
+]
+],
+"'''\n\\407'''": [
+[
+[
+2,
+"invalid octal escape sequence '\\407'"
+]
+],
+[
+2,
+1,
+"invalid octal escape sequence '\\407'"
+]
+],
+"b'''\n\\z'''": [
+[
+[
+2,
+"invalid escape sequence '\\z'"
+]
+],
+[
+2,
+1,
+"invalid escape sequence '\\z'"
+]
+],
+"b'''\n\\407'''": [
+[
+[
+2,
+"invalid octal escape sequence '\\407'"
+]
+],
+[
+2,
+1,
+"invalid octal escape sequence '\\407'"
+]
+],
+"'\\e' $": [
+[
+[
+1,
+"invalid escape sequence '\\e'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\e'"
+]
+],
+"\"'''''''''''''''''''''invalid\\ Escape\"": [
+[
+[
+1,
+"invalid escape sequence '\\ '"
+]
+],
+[
+1,
+30,
+"invalid escape sequence '\\ '"
+]
+],
+"\"''Incorrect \\ logic?\"": [
+[
+[
+1,
+"invalid escape sequence '\\ '"
+]
+],
+[
+1,
+14,
+"invalid escape sequence '\\ '"
+]
+],
+"'\\%c'": [
+[
+[
+1,
+"invalid escape sequence '\\%'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\%'"
+]
+],
+"'\\%o'": [
+[
+[
+1,
+"invalid escape sequence '\\%'"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\%'"
+]
+],
+"b'\\%c'": [
+[
+[
+1,
+"invalid escape sequence '\\%'"
+]
+],
+[
+1,
+1,
+"invalid escape sequence '\\%'"
+]
+],
+"b'\\%o'": [
+[
+[
+1,
+"invalid escape sequence '\\%'"
+]
+],
+[
+1,
+1,
+"invalid escape sequence '\\%'"
+]
+],
+"'\\(' was never closed": [
+[
+[
+1,
+"invalid escape sequence '\\('"
+]
+],
+[
+1,
+2,
+"invalid escape sequence '\\('"
+]
+],
+"f\"{x:\\ }\" ": [
+[
+[
+1,
+"invalid escape sequence '\\ '"
+]
+],
+[
+1,
+6,
+"invalid escape sequence '\\ '"
+]
+],
+"f\"{x:\\\\\\ }\" ": [
+[
+[
+1,
+"invalid escape sequence '\\ '"
+]
+],
+[
+1,
+8,
+"invalid escape sequence '\\ '"
+]
+],
+"'\\u222b'   #  0xBA -> INTEGRAL\n'\\%aa'     #  0xBB -> FEMININE ORDINAL INDICATOR\n'\\xba     #  0xBC -> MASCULINE ORDINAL INDICATOR\n'\\u03a9'   #  0xBD -> GREEK CAPITAL LETTER OMEGA\n": [
+[
+[
+2,
+"invalid escape sequence '\\%'"
+]
+],
+[
+3,
+1,
+"unterminated string literal (detected at line 3)"
+]
+]
+}
