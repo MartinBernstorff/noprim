@@ -504,7 +504,13 @@ mod tests {
 
     #[test]
     fn nests_as_deep_as_jiter_does() {
-        let nested = |n: usize| format!("{{\"version\":2,\"files\":{{}},\"x\":{}{}}}", "[".repeat(n), "]".repeat(n));
+        let nested = |n: usize| {
+            format!(
+                "{{\"version\":2,\"files\":{{}},\"x\":{}{}}}",
+                "[".repeat(n),
+                "]".repeat(n)
+            )
+        };
         assert_eq!(version(&nested(200)), Some("2".into()));
         assert_eq!(version(&nested(201)), None);
     }

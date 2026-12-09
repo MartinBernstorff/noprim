@@ -191,9 +191,27 @@ impl NameSet {
 pub fn default_denied_types() -> NameSet {
     NameSet(
         [
-            "int", "str", "float", "bool", "bytes", "bytearray", "complex", "Path",
-            "PurePath", "UUID", "datetime", "date", "time", "timedelta", "Decimal",
-            "Fraction", "list", "dict", "set", "frozenset", "tuple",
+            "int",
+            "str",
+            "float",
+            "bool",
+            "bytes",
+            "bytearray",
+            "complex",
+            "Path",
+            "PurePath",
+            "UUID",
+            "datetime",
+            "date",
+            "time",
+            "timedelta",
+            "Decimal",
+            "Fraction",
+            "list",
+            "dict",
+            "set",
+            "frozenset",
+            "tuple",
         ]
         .into_iter()
         .map(String::from)
@@ -228,7 +246,10 @@ impl Eq for NamePatterns {}
 
 impl NamePatterns {
     pub fn new(patterns: Vec<String>) -> Self {
-        NamePatterns { patterns, compiled: OnceLock::new() }
+        NamePatterns {
+            patterns,
+            compiled: OnceLock::new(),
+        }
     }
 
     fn spec(&self) -> &crate::gitignore::PathSpec {
