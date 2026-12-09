@@ -1,0 +1,13 @@
+{
+  "version": 2,
+  "files": {
+    "src/b.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.x",
+        "annotation": "int"
+      }
+    ]
+  }
+}

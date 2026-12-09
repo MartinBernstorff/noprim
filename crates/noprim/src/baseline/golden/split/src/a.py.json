@@ -1,0 +1,43 @@
+{
+  "version": 2,
+  "files": {
+    "src/a.py": [
+      {
+        "code": "NOPRIM005",
+        "surface": "attribute",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "Path"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM004",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM002",
+        "surface": "return",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "g.\\x",
+        "annotation": "Literal['\\n\t\u0001\u007f']"
+      }
+    ]
+  }
+}

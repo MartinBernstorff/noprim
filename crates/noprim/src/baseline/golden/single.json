@@ -1,0 +1,91 @@
+{
+  "version": 2,
+  "files": {
+    "emoji/\ud83d\ude00.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.\ud83d\ude00",
+        "annotation": "str"
+      }
+    ],
+    "src/Z.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.a",
+        "annotation": "int"
+      }
+    ],
+    "src/a-b.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.a",
+        "annotation": "int"
+      }
+    ],
+    "src/a.py": [
+      {
+        "code": "NOPRIM005",
+        "surface": "attribute",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "Path"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM004",
+        "surface": "parameter",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM002",
+        "surface": "return",
+        "qualname": "f",
+        "annotation": "str"
+      },
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "g.\\x",
+        "annotation": "Literal['\\n\t\u0001\u007f']"
+      }
+    ],
+    "src/a/b.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.a",
+        "annotation": "int"
+      }
+    ],
+    "src/b.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "f.x",
+        "annotation": "int"
+      }
+    ],
+    "src/\u00e9/\u00fc.py": [
+      {
+        "code": "NOPRIM001",
+        "surface": "parameter",
+        "qualname": "Klass.m\u00e9todo",
+        "annotation": "dict[str, \"Ref\"]"
+      }
+    ]
+  }
+}
