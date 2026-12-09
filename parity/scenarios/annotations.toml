@@ -1,0 +1,98 @@
+# Annotation text is ast.unparse output, so these pin its exact spelling: quotes,
+# numbers, Literal and Annotated arguments, unions, attribute chains, generics.
+
+[[scenario]]
+name = "annotations/text"
+fixture = "annotations"
+[scenario.cases]
+all = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+by-type = ["check", "--statistics", "--group-by", "type", "."]
+by-type-json = ["check", "--statistics", "--group-by", "type,name", "--output-format", "json", "."]
+strings = ["check", "strings.py"]
+literals = ["check", "--deny", "Literal", "literals.py"]
+annotated = ["check", "--output-format", "json", "annotated.py"]
+odd = ["check", "--extend-select", "NOPRIM007", "odd.py"]
+defaults = ["check", "defaults.py"]
+attributes = ["check", "attributes.py"]
+
+[[scenario]]
+name = "annotations/unparse"
+description = "one file per construct, so each unparse spelling is its own diff"
+argv = ["check", "--deny", "Marker", "--output-format", "json", "."]
+[scenario.files]
+"numbers.py" = '''
+def numbers(
+    a: Annotated[Marker, 1_000, 0x10, 0o7, 0b1, 1e3, 1.5e-3, 1e400, -1e400, 1j, 2.5j],
+    b: Annotated[Marker, 0.1, 1.0, 100.0, 1e16, 1e-7, 123456789012345678901234567890],
+    c: Annotated[Marker, -1, +1, ~1, not 1, -(-1), 1 - -1, 2**-1, (-2) ** 2],
+) -> None: ...
+'''
+"strings.py" = '''
+def strings(
+    a: Annotated[Marker, "a", 'b', """c""", r"\d", b"x", rb"\y", "it's", 'say "hi"'],
+    b: Annotated[Marker, "both ' and \"", "\n\t\x00\x7f", "é中\U0001f389", "a" "b"],
+    c: Annotated[Marker, f"x{y}", f"{x!r:>{w}}", f"{'q'}", f'{"dq"}', f"{x=}", f"{{}}"],
+) -> None: ...
+'''
+"calls.py" = '''
+def calls(
+    a: Annotated[Marker, Field(min_length=1, pattern=r"^\w+$")],
+    b: Annotated[Marker, f(*args, **kwargs), g(a, *b, c=d, **e)],
+    c: Annotated[Marker, x.y.z(), x[0](), (lambda: 1)(), x if y else z],
+    d: Annotated[Marker, [1, 2], (1,), (), {1: 2}, {1}, {**a}, [*a]],
+    e: Annotated[Marker, a and b or c, a < b <= c, a is not b, a not in b, a in b],
+    f: Annotated[Marker, x[1:2], x[::2], x[a, b], x[a:b, c], x[(a, b)]],
+) -> None: ...
+'''
+"generics.py" = '''
+def generics(
+    a: Marker[int, ...],
+    b: Marker[[int, str], bytes],
+    c: Marker[()],
+    d: Marker[tuple[()], ...],
+    e: Marker[*Ts],
+    f: Marker["str", 'int'],
+    g: Marker | None,
+    h: (Marker),
+    i: Marker[Marker[Marker[int]]],
+) -> "Marker[  int  ]": ...
+'''
+"comprehensions.py" = '''
+def comprehensions(
+    a: Annotated[Marker, [x for x in y], {x for x in y}, {k: v for k, v in y}],
+    b: Annotated[Marker, (x for x in y if x), [x async for x in y]],
+    c: Annotated[Marker, (yield), (yield x), (await x)],
+    d: Annotated[Marker, (x := 1), lambda x, *y, z=1, **w: x],
+) -> None: ...
+'''
+
+[[scenario]]
+name = "annotations/string-annotations"
+argv = ["check", "--extend-select", "NOPRIM007", "."]
+[scenario.files]
+"quoted.py" = '''
+def quoted(
+    a: "str",
+    b: "'str'",
+    c: "\"str\"",
+    d: "list['int']",
+    e: "  str",
+    f: "str  ",
+    g: "",
+    h: "str | None",
+    i: "Literal['str']",
+    j: "Any",
+    k: "1 +",
+    l: "str # comment",
+    m: """str""",
+    n: "x.Path",
+    o: "\tstr",
+) -> "bool": ...
+
+
+def nested_quotes() -> "'bool'": ...
+
+
+def predicate_union() -> "bool | None": ...
+'''

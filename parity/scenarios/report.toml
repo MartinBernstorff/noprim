@@ -1,0 +1,104 @@
+# --statistics x --group-by x --output-format, quiet, pluralisation and exit codes.
+
+[[scenario]]
+name = "report/statistics"
+fixture = ["rules", "annotations", "names"]
+[scenario.cases]
+default = ["check", "--statistics", "."]
+rule = ["check", "--statistics", "--group-by", "rule", "."]
+type = ["check", "--statistics", "--group-by", "type", "."]
+name = ["check", "--statistics", "--group-by", "name", "."]
+path = ["check", "--statistics", "--group-by", "path", "."]
+rule-type = ["check", "--statistics", "--group-by", "rule,type", "."]
+type-rule = ["check", "--statistics", "--group-by", "type,rule", "."]
+all-axes = ["check", "--statistics", "--group-by", "rule,type,name,path", "."]
+all-axes-reversed = ["check", "--statistics", "--group-by", "path,name,type,rule", "."]
+repeated-flag = ["check", "--statistics", "--group-by", "rule", "--group-by", "name", "."]
+repeated-flag-commas = ["check", "--statistics", "--group-by", "rule,type", "--group-by", "path", "."]
+whitespace = ["check", "--statistics", "--group-by", " rule , type ", "."]
+trailing-comma = ["check", "--statistics", "--group-by", "rule,", "."]
+empty-segments = ["check", "--statistics", "--group-by", ",,name,,", "."]
+quiet = ["check", "--statistics", "-q", "."]
+quiet-group = ["check", "--statistics", "--group-by", "rule,type", "--quiet", "."]
+json = ["check", "--statistics", "--output-format", "json", "."]
+json-rule = ["check", "--statistics", "--group-by", "rule", "--output-format", "json", "."]
+json-type = ["check", "--statistics", "--group-by", "type", "--output-format", "json", "."]
+json-name = ["check", "--statistics", "--group-by", "name", "--output-format", "json", "."]
+json-path = ["check", "--statistics", "--group-by", "path", "--output-format", "json", "."]
+json-all-axes = ["check", "--statistics", "--group-by", "name,path,rule,type", "--output-format", "json", "."]
+json-quiet = ["check", "--statistics", "--output-format", "json", "-q", "."]
+with-predicates = ["check", "--statistics", "--extend-select", "NOPRIM007", "--group-by", "rule", "."]
+
+[[scenario]]
+name = "report/group-by-errors"
+fixture = "rules"
+[scenario.cases]
+unknown = ["check", "--statistics", "--group-by", "bogus", "."]
+unknown-after-valid = ["check", "--statistics", "--group-by", "rule,file", "."]
+case-sensitive = ["check", "--statistics", "--group-by", "Rule", "."]
+empty = ["check", "--statistics", "--group-by", "", "."]
+only-commas = ["check", "--statistics", "--group-by", " , ,", "."]
+repeated-in-one = ["check", "--statistics", "--group-by", "rule,rule", "."]
+repeated-across-flags = ["check", "--statistics", "--group-by", "type", "--group-by", "type", "."]
+repeated-after-unknown = ["check", "--statistics", "--group-by", "rule,rule,bogus", "."]
+two-repeats = ["check", "--statistics", "--group-by", "name,path,path,name", "."]
+without-statistics = ["check", "--group-by", "rule", "."]
+without-statistics-json = ["check", "--group-by", "rule", "--output-format", "json", "."]
+with-config-error = { argv = ["check", "--statistics", "--group-by", "bogus", "."], files = { "noprim.toml" = "bogus = 1\n" } }
+with-missing-path = ["check", "--statistics", "--group-by", "bogus", "nope.py"]
+
+[[scenario]]
+name = "report/output-format"
+fixture = ["rules", "clean"]
+[scenario.cases]
+text-explicit = ["check", "--output-format", "text", "rules.py"]
+json = ["check", "--output-format", "json", "rules.py"]
+json-quiet = ["check", "--output-format", "json", "-q", "rules.py"]
+json-clean = ["check", "--output-format", "json", "clean.py"]
+json-clean-statistics = ["check", "--output-format", "json", "--statistics", "clean.py"]
+text-clean = ["check", "clean.py"]
+text-clean-statistics = ["check", "--statistics", "clean.py"]
+json-no-files = ["check", "--output-format", "json", "--statistics", "--group-by", "path"]
+
+[[scenario]]
+name = "report/pluralisation"
+[scenario.files]
+"one.py" = '''
+def one(x: str) -> None: ...
+'''
+"two.py" = '''
+def two(x: str, y: int) -> None: ...
+'''
+"broken.py" = '''
+def broken(
+'''
+"broken2.py" = '''
+def broken2(
+'''
+"suppressed.py" = '''
+def s(x: str) -> None: ...  # noprim: ignore
+'''
+"suppressed2.py" = '''
+def s(x: str, y: int) -> None: ...  # noprim: ignore
+'''
+[scenario.cases]
+one-file-one-violation = ["check", "one.py"]
+one-file-two-violations = ["check", "two.py"]
+two-files = ["check", "one.py", "two.py"]
+one-error = ["check", "broken.py"]
+two-errors = ["check", "broken.py", "broken2.py"]
+one-suppressed = ["check", "suppressed.py"]
+two-suppressed = ["check", "suppressed2.py"]
+everything = ["check", "."]
+
+[[scenario]]
+name = "report/statistics-width"
+description = "the count column right-aligns to the widest count"
+argv = ["check", "--statistics", "--group-by", "type", "."]
+[scenario.files]
+"many.py" = '''
+def a(p0: str, p1: str, p2: str, p3: str, p4: str, p5: str, p6: str, p7: str, p8: str, p9: str, p10: str, p11: str) -> None: ...
+def b(q0: int, q1: int, q2: int) -> None: ...
+def c(r0: bytes) -> None: ...
+def d(s0: float, s1: float, s2: float) -> None: ...
+'''

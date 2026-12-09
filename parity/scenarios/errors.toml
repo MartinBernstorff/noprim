@@ -1,0 +1,240 @@
+# Files that do not parse or decode, odd line endings and whitespace, and how
+# errors interleave with violations in every output shape.
+
+[[scenario]]
+name = "errors/syntax"
+description = "one file per kind of SyntaxError; the message, line and column are CPython 3.13's"
+[scenario.files]
+"ok.py" = '''
+def ok(x: str) -> None: ...
+'''
+"unclosed_paren.py" = '''
+def f(x: str
+'''
+"missing_comma.py" = '''
+def f(x str) -> int: ...
+'''
+"unexpected_indent.py" = '''
+x = 1
+    y = 2
+'''
+"unindent.py" = '''
+if True:
+        x = 1
+    y = 2
+'''
+"tab_error.py" = "if True:\n        x = 1\n\ty = 2\n"
+"unterminated_triple.py" = '''
+x = """abc
+def f(x: str) -> None: ...
+'''
+"unterminated_string.py" = '''
+x = "abc
+'''
+"bad_token.py" = '''
+x = $
+'''
+"print_statement.py" = '''
+print "hello"
+'''
+"trailing_operator.py" = '''
+x = 1 +
+'''
+"orphan_else.py" = '''
+else:
+    pass
+'''
+"fstring.py" = '''
+x = f"{"
+'''
+"fstring_nested.py" = '''
+x = f"{a!z}"
+'''
+"unicode_escape.py" = '''
+x = "\N{NOT A REAL NAME}"
+'''
+"bad_number.py" = '''
+x = 1__0
+'''
+"leading_zero.py" = '''
+x = 012
+'''
+"too_nested.py" = "x = (((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))\n"
+"nested_ok.py" = "x = ((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((((1))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))\n"
+"unmatched_close.py" = '''
+x = 1)
+'''
+"mismatched.py" = '''
+x = (1]
+'''
+"assign_to_literal.py" = '''
+1 = x
+'''
+"walrus_statement.py" = '''
+x := 1
+'''
+"lambda_default.py" = '''
+def f(a=1, b): ...
+'''
+"star_annotation.py" = '''
+def f(x: *int): ...
+'''
+"keyword_arg_repeat.py" = '''
+f(a=1, a=2)
+'''
+"continuation_eof.py" = "x = 1 + \\\n"
+"non_printable.py" = "x = 1\u00a0+ 2\n"
+"invalid_char.py" = "x = 1 \u20ac 2\n"
+"compile_time_only.py" = '''
+return 1
+nonlocal x
+
+
+def dup(a: str, a: int) -> None: ...
+
+
+await thing
+yield
+'''
+[scenario.cases]
+text = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+statistics = ["check", "--statistics", "."]
+statistics-json = ["check", "--statistics", "--output-format", "json", "."]
+quiet = ["check", "-q", "."]
+one-file = ["check", "missing_comma.py"]
+only-errors = ["check", "bad_token.py", "fstring.py"]
+
+[[scenario]]
+name = "errors/decode"
+[scenario.raw]
+"latin1.py" = "x = '\u00e9'\ndef f(x: str) -> None: ...\n"
+"invalid_start.py" = "\u00ff\u00fedef f(x: str) -> None: ...\n"
+"truncated.py" = "def f(x: str) -> None: ...\n# \u00e2"
+"cookie_latin1.py" = "# -*- coding: latin-1 -*-\nx = '\u00e9'\n"
+"utf8_bom.py" = "\u00ef\u00bb\u00bfdef f(x: str) -> None: ...\n"
+"utf8_bom_cookie.py" = "\u00ef\u00bb\u00bf# -*- coding: utf-8 -*-\ndef f(x: str) -> None: ...\n"
+"null_byte.py" = "def f(x: str) -> None: ...\nx = 1\u0000\n"
+"surrogate.py" = "x = '\u00ed\u00a0\u0080'\n"
+"overlong.py" = "x = '\u00c0\u00af'\n"
+[scenario.files]
+"fine.py" = '''
+def fine(x: str) -> None: ...
+'''
+[scenario.cases]
+text = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+statistics = ["check", "--statistics", "--group-by", "path", "."]
+
+[[scenario]]
+name = "errors/line-endings"
+crlf = ["crlf.py", "crlf_syntax.py", "crlf_multiline.py"]
+[scenario.files]
+"crlf.py" = '''
+class K:
+    x: str
+
+
+def f(a: str, b: int) -> bool: ...
+'''
+"crlf_syntax.py" = '''
+x = 1
+def f(x str): ...
+'''
+"crlf_multiline.py" = '''
+def f(
+    a: str,
+    b: """multi
+line""" = "x",
+    c: int = 0,
+) -> str: ...
+'''
+"mixed.py" = "def a(x: str) -> None: ...\r\ndef b(x: int) -> None: ...\ndef c(x: float) -> None: ...\r\n"
+"lone_cr.py" = "def a(x: str) -> None: ...\rdef b(x: int) -> None: ...\r"
+"no_trailing_newline.py" = "def a(x: str) -> None: ..."
+"empty.py" = ""
+"whitespace_only.py" = "   \n\n\t\n"
+"comment_only.py" = "# just a comment"
+"form_feed.py" = "\fdef a(x: str) -> None: ...\n\f\nclass K:\n    \fy: int\n"
+"backslash.py" = "def a(x: str, \\\n      y: int) -> None: ...\n"
+"vertical_tab.py" = "x = 1\u000b\ndef a(x: str) -> None: ...\n"
+[scenario.cases]
+text = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+baseline = ["check", "--baseline", ".noprim", "."]
+
+[[scenario]]
+name = "errors/ordering"
+description = "errors and violations share one sort by path, line, column"
+[scenario.files]
+"a.py" = '''
+def a(x: str) -> None: ...
+'''
+"b.py" = '''
+def b(x: str) -> None: ...
+def c(y
+'''
+"c.py" = '''
+def c(x: str) -> None: ...
+'''
+"sub/d.py" = '''
+def d(x
+'''
+"sub.py" = '''
+def e(x: str) -> None: ...
+'''
+"A.py" = '''
+def upper(x: str) -> None: ...
+'''
+"_.py" = '''
+def under(x: str) -> None: ...
+'''
+"a10.py" = '''
+def a10(x: str) -> None: ...
+'''
+"a9.py" = '''
+def a9(x: str) -> None: ...
+'''
+[scenario.cases]
+text = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+statistics-path = ["check", "--statistics", "--group-by", "path", "."]
+argument-order = ["check", "c.py", "b.py", "a.py"]
+argument-order-json = ["check", "--output-format", "json", "c.py", "b.py", "a.py"]
+
+[[scenario]]
+name = "errors/unreadable"
+description = "a file or directory that cannot be read is exit 2, not a per-file error"
+[scenario.files]
+"ok.py" = '''
+def ok(x: str) -> None: ...
+'''
+"secret.py" = '''
+def secret(x: str) -> None: ...
+'''
+"locked/inside.py" = '''
+def inside(x: str) -> None: ...
+'''
+[scenario.modes]
+"secret.py" = "000"
+"locked" = "000"
+[scenario.cases]
+file = ["check", "secret.py"]
+walk = ["check", "ok.py", "secret.py"]
+directory = ["check", "locked"]
+walk-into-directory = ["check", "."]
+
+[[scenario]]
+name = "errors/unreadable-in-walk"
+[scenario.files]
+"pkg/ok.py" = '''
+def ok(x: str) -> None: ...
+'''
+"pkg/secret.py" = '''
+def secret(x: str) -> None: ...
+'''
+[scenario.modes]
+"pkg/secret.py" = "000"
+[scenario.cases]
+walk = ["check", "pkg"]
+json = ["check", "--output-format", "json", "pkg"]

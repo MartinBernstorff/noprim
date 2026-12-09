@@ -1,0 +1,91 @@
+# The command line itself: help, usage errors, and terminal-width handling. Typer
+# renders these through rich, so every one of them is a layout to match.
+
+[[scenario]]
+name = "cli/bare"
+description = "`noprim` with no arguments prints the root help (no_args_is_help)"
+fixture = "basic"
+argv = []
+
+[[scenario]]
+name = "cli/help"
+fixture = "basic"
+[scenario.cases]
+root = ["--help"]
+check = ["check", "--help"]
+check-after-flags = ["check", "--statistics", "-q", "--help"]
+check-after-path = ["check", "a.py", "--help"]
+check-after-bad-flag = ["check", "--bogus", "--help"]
+check-after-bad-choice = ["check", "--preset", "strict", "--help"]
+root-before-command = ["--help", "check"]
+
+[[scenario]]
+name = "cli/columns"
+description = "rich wraps help and error panels to COLUMNS"
+fixture = "basic"
+[scenario.cases]
+check-help-20 = { argv = ["check", "--help"], env = { COLUMNS = "20" } }
+check-help-40 = { argv = ["check", "--help"], env = { COLUMNS = "40" } }
+check-help-60 = { argv = ["check", "--help"], env = { COLUMNS = "60" } }
+check-help-80 = { argv = ["check", "--help"], env = { COLUMNS = "80" } }
+check-help-100 = { argv = ["check", "--help"], env = { COLUMNS = "100" } }
+check-help-120 = { argv = ["check", "--help"], env = { COLUMNS = "120" } }
+check-help-200 = { argv = ["check", "--help"], env = { COLUMNS = "200" } }
+check-help-garbage = { argv = ["check", "--help"], env = { COLUMNS = "wide" } }
+check-help-zero = { argv = ["check", "--help"], env = { COLUMNS = "0" } }
+root-help-40 = { argv = ["--help"], env = { COLUMNS = "40" } }
+root-help-150 = { argv = ["--help"], env = { COLUMNS = "150" } }
+bare-40 = { argv = [], env = { COLUMNS = "40" } }
+usage-error-30 = { argv = ["check", "--bogus"], env = { COLUMNS = "30" } }
+usage-error-200 = { argv = ["check", "--bogus"], env = { COLUMNS = "200" } }
+bad-param-40 = { argv = ["check", "--write-baseline"], env = { COLUMNS = "40" } }
+config-error-50 = { argv = ["check", "--allow", "Enum", "--allow", "Any"], env = { COLUMNS = "50" } }
+violations-ignore-columns = { argv = ["check", "a.py"], env = { COLUMNS = "10" } }
+
+[[scenario]]
+name = "cli/usage-error"
+fixture = "basic"
+[scenario.cases]
+unknown-option = ["check", "--bogus", "a.py"]
+unknown-short-option = ["check", "-x", "a.py"]
+unknown-root-option = ["--bogus"]
+unknown-command = ["lint", "a.py"]
+version-flag = ["--version"]
+short-help = ["check", "-h"]
+similar-option = ["check", "--statistic"]
+preset-bad-choice = ["check", "--preset", "strict", "a.py"]
+preset-case = ["check", "--preset", "CORE", "a.py"]
+output-format-bad-choice = ["check", "--output-format", "xml", "a.py"]
+baseline-layout-bad-choice = ["check", "--baseline", "b", "--baseline-layout", "tree", "a.py"]
+missing-value-allow = ["check", "a.py", "--allow"]
+missing-value-preset = ["check", "--preset"]
+missing-value-group-by = ["check", "--statistics", "--group-by"]
+missing-value-baseline = ["check", "--baseline"]
+missing-value-output-format = ["check", "--output-format"]
+flag-given-value = ["check", "--quiet=yes", "a.py"]
+negated-flag-given-value = ["check", "--exempt-typer-args=false", "a.py"]
+no-statistics-flag = ["check", "--no-statistics", "a.py"]
+option-equals-syntax = ["check", "--select=NOPRIM002", "a.py"]
+short-flag-cluster = ["check", "-qq", "a.py"]
+double-dash = ["check", "--", "a.py"]
+double-dash-dash-path = ["check", "--", "--bogus.py"]
+
+[[scenario]]
+name = "cli/quiet"
+fixture = ["basic", "clean"]
+[scenario.cases]
+short = ["check", "-q", "a.py"]
+long = ["check", "--quiet", "a.py"]
+clean = ["check", "-q", "clean.py"]
+repeated = ["check", "-q", "--quiet", "a.py"]
+after-path = ["check", "a.py", "-q"]
+
+[[scenario]]
+name = "cli/run-mode-without-baseline"
+fixture = "basic"
+[scenario.cases]
+write-baseline = ["check", "--write-baseline", "a.py"]
+baseline-layout = ["check", "--baseline-layout", "single", "a.py"]
+group-by = ["check", "--group-by", "rule", "a.py"]
+group-by-bad-axis = ["check", "--group-by", "bogus", "a.py"]
+all-three = ["check", "--write-baseline", "--baseline-layout", "split", "--group-by", "rule", "a.py"]

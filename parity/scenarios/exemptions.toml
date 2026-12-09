@@ -1,0 +1,146 @@
+# What is exempt: dunders, RootModel bodies (and extend-root-models), overloads,
+# @override, self/cls, Literal, pytest ownership, typer ownership, nesting.
+
+[[scenario]]
+name = "exempt/signatures"
+fixture = "exempt"
+[scenario.cases]
+default = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+extend-root-models = ["check", "--extend-root-models", "FrozenRootModel", "."]
+extend-root-models-base = ["check", "--extend-root-models", "Base", "."]
+extend-root-models-call = ["check", "--extend-root-models", "make_base", "."]
+extend-root-models-several = ["check", "--extend-root-models", "UserId", "--extend-root-models", "Base", "."]
+extend-root-models-empty-name = ["check", "--extend-root-models", "", "."]
+extend-root-models-glob-is-literal = ["check", "--extend-root-models", "Frozen*", "."]
+extend-root-models-config = { argv = ["check", "."], files = { "noprim.toml" = "extend-root-models = [\"FrozenRootModel\"]\n" } }
+extend-root-models-cli-replaces-config = { argv = ["check", "--extend-root-models", "Base", "."], files = { "noprim.toml" = "extend-root-models = [\"FrozenRootModel\"]\n" } }
+
+[[scenario]]
+name = "exempt/overloads-and-dunders"
+argv = ["check", "."]
+[scenario.files]
+"edge.py" = '''
+from typing import overload
+import typing as t
+
+
+class A:
+    def __call__(self, x: str) -> str: ...
+    def __(self, x: str) -> str: ...
+    def ___(self, x: str) -> str: ...
+    def __x(self, x: str) -> str: ...
+    def x__(self, x: str) -> str: ...
+    async def __aenter__(self, x: str) -> str: ...
+
+
+@overload
+async def fetch(x: int) -> int: ...
+@overload
+async def fetch(x: str) -> str: ...
+async def fetch(x: int | str) -> int | str: ...
+
+
+@t.overload
+def g(x: int) -> int: ...
+
+
+def g(x: str) -> str: ...
+
+
+def h(x: str) -> str: ...
+
+
+@overload
+def h(x: int) -> int: ...
+
+
+class Late:
+    def later(self, x: str) -> str: ...
+
+    @overload
+    def later(self, x: int) -> int: ...
+
+
+def scoped() -> None:
+    @overload
+    def inner(x: int) -> int: ...
+    def inner(x: str) -> str: ...
+
+
+def outer(x: int) -> int: ...
+
+
+class Shadow:
+    @overload
+    def outer(self, x: int) -> int: ...
+'''
+
+[[scenario]]
+name = "exempt/self-cls-literal"
+argv = ["check", "."]
+[scenario.files]
+"selfcls.py" = '''
+from typing import Literal
+
+
+def free(self: str, cls: int, this: float) -> None: ...
+
+
+class K:
+    def m(self: "K", other: str) -> None: ...
+
+    def n(cls: type, self: int) -> None: ...
+
+
+def lit(a: Literal["x"], b: Literal[1, "y"], c: Literal["a"] | Literal["b"]) -> Literal[True]: ...
+
+
+def lit_mixed(a: Literal["x"] | str, b: list[Literal[1]], c: typing.Literal) -> None: ...
+'''
+
+[[scenario]]
+name = "exempt/pytest"
+fixture = "pytest"
+[scenario.cases]
+default = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+statistics = ["check", "--statistics", "--group-by", "path", "."]
+explicit-file = ["check", "test_things.py"]
+predicates = ["check", "--extend-select", "NOPRIM007", "."]
+with-ignore-names = ["check", "--ignore-names", "raw", "."]
+
+[[scenario]]
+name = "exempt/typer"
+fixture = "typer"
+[scenario.cases]
+default = ["check", "."]
+exempt = ["check", "--exempt-typer-args", "."]
+no-exempt = ["check", "--no-exempt-typer-args", "."]
+both-flags-last-wins = ["check", "--exempt-typer-args", "--no-exempt-typer-args", "."]
+both-flags-last-wins-reversed = ["check", "--no-exempt-typer-args", "--exempt-typer-args", "."]
+exempt-json = ["check", "--exempt-typer-args", "--output-format", "json", "."]
+exempt-predicates = ["check", "--exempt-typer-args", "--extend-select", "NOPRIM007", "."]
+allow-str-keeps-message = ["check", "--allow", "str", "."]
+config-true = { argv = ["check", "."], files = { "noprim.toml" = "exempt-typer-args = true\n" } }
+config-true-cli-off = { argv = ["check", "--no-exempt-typer-args", "."], files = { "noprim.toml" = "exempt-typer-args = true\n" } }
+config-false-cli-on = { argv = ["check", "--exempt-typer-args", "."], files = { "noprim.toml" = "exempt-typer-args = false\n" } }
+config-lax-int = { argv = ["check", "."], files = { "noprim.toml" = "exempt-typer-args = 1\n" } }
+config-lax-string = { argv = ["check", "."], files = { "noprim.toml" = "exempt-typer-args = \"yes\"\n" } }
+config-wrong-type = { argv = ["check", "."], files = { "noprim.toml" = "exempt-typer-args = [true]\n" } }
+
+[[scenario]]
+name = "exempt/nested"
+fixture = "nested"
+[scenario.cases]
+default = ["check", "."]
+json-qualnames = ["check", "--output-format", "json", "."]
+inner-meta = ["check", "--ignore-inner-classes", "Meta", "."]
+inner-glob = ["check", "--ignore-inner-classes", "Meta*", "."]
+inner-star = ["check", "--ignore-inner-classes", "*", "."]
+inner-deeper = ["check", "--ignore-inner-classes", "Deeper", "."]
+inner-outer-never = ["check", "--ignore-inner-classes", "Outer", "."]
+inner-negated = ["check", "--ignore-inner-classes", "*", "--ignore-inner-classes", "!Meta", "."]
+inner-several = ["check", "--ignore-inner-classes", "Inner", "--ignore-inner-classes", "Local", "."]
+inner-config = { argv = ["check", "."], files = { "noprim.toml" = "ignore-inner-classes = [\"Meta\"]\n" } }
+inner-summary-count = ["check", "--ignore-inner-classes", "Meta", "--statistics", "."]
