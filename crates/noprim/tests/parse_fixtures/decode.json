@@ -1,0 +1,302 @@
+[
+[
+"78203d20310a",
+{
+"ok": "x = 1\n"
+}
+],
+[
+"",
+{
+"ok": ""
+}
+],
+[
+"efbbbf78203d20310a",
+{
+"ok": "﻿x = 1\n"
+}
+],
+[
+"efbbbf",
+{
+"ok": "﻿"
+}
+],
+[
+"78203d2027636166c3a9270a",
+{
+"ok": "x = 'café'\n"
+}
+],
+[
+"78203d2027636166e9270a",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"78203d20310aff",
+{
+"err": "invalid start byte"
+}
+],
+[
+"80",
+{
+"err": "invalid start byte"
+}
+],
+[
+"c080",
+{
+"err": "invalid start byte"
+}
+],
+[
+"c1bf",
+{
+"err": "invalid start byte"
+}
+],
+[
+"c2",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"c278",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"e08080",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"e0a0",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"e0a078",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"eda080",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"edbfbf",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"efbfbf",
+{
+"ok": "￿"
+}
+],
+[
+"f0808080",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"f09080",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"f0908080",
+{
+"ok": "𐀀"
+}
+],
+[
+"f48fbfbf",
+{
+"ok": "􏿿"
+}
+],
+[
+"f4908080",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"f5808080",
+{
+"err": "invalid start byte"
+}
+],
+[
+"f888808080",
+{
+"err": "invalid start byte"
+}
+],
+[
+"fe",
+{
+"err": "invalid start byte"
+}
+],
+[
+"fffe",
+{
+"err": "invalid start byte"
+}
+],
+[
+"61e282",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"61e282ac",
+{
+"ok": "a€"
+}
+],
+[
+"61e282ac62e2",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"78203d20310d0a79203d20320d0a",
+{
+"ok": "x = 1\ny = 2\n"
+}
+],
+[
+"78203d20310d79203d20320d",
+{
+"ok": "x = 1\ny = 2\n"
+}
+],
+[
+"78203d20310d0d0a",
+{
+"ok": "x = 1\n\n"
+}
+],
+[
+"78203d20310a0d",
+{
+"ok": "x = 1\n\n"
+}
+],
+[
+"78203d202727270d0a2727270d0a",
+{
+"ok": "x = '''\n'''\n"
+}
+],
+[
+"0d",
+{
+"ok": "\n"
+}
+],
+[
+"0d0a",
+{
+"ok": "\n"
+}
+],
+[
+"0a0d0a0d",
+{
+"ok": "\n\n\n"
+}
+],
+[
+"780079",
+{
+"ok": "x\u0000y"
+}
+],
+[
+"23202d2a2d20636f64696e673a206c6174696e2d31202d2a2d0a78203d2027e9270a",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"78203d20310d0aff",
+{
+"err": "invalid start byte"
+}
+],
+[
+"efbb",
+{
+"err": "unexpected end of data"
+}
+],
+[
+"efbbbfefbbbf",
+{
+"ok": "﻿﻿"
+}
+],
+[
+"78203d2027f09f92a9270a",
+{
+"ok": "x = '💩'\n"
+}
+],
+[
+"78203d2027f09f92270a",
+{
+"err": "invalid continuation byte"
+}
+],
+[
+"e280a878203d20310a",
+{
+"ok": " x = 1\n"
+}
+],
+[
+"78203d202785270a",
+{
+"err": "invalid start byte"
+}
+],
+[
+"78203d2027c285270a",
+{
+"ok": "x = ''\n"
+}
+],
+[
+"78203d20310c0a",
+{
+"ok": "x = 1\f\n"
+}
+],
+[
+"1b",
+{
+"ok": "\u001b"
+}
+]
+]
