@@ -1,0 +1,3 @@
+[workspace]
+members = ["crates/noprim"]
+resolver = "2"
