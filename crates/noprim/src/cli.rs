@@ -1304,11 +1304,12 @@ fn settings(call: &CheckCall, cwd: &Path) -> Result<LoadedSettings, String> {
     if call.overrides.is_empty() {
         return Ok(loaded);
     }
-    let mut document = loaded.settings.dump();
-    for (name, value) in &call.overrides {
-        document.insert((*name).to_string(), value.clone());
-    }
-    let settings = Settings::validate(&document).map_err(|e| e.0)?;
+    let overrides: serde_json::Map<String, serde_json::Value> = call
+        .overrides
+        .iter()
+        .map(|(name, value)| ((*name).to_string(), value.clone()))
+        .collect();
+    let settings = loaded.settings.overridden(&overrides).map_err(|e| e.0)?;
     Ok(LoadedSettings { settings, ..loaded })
 }
 

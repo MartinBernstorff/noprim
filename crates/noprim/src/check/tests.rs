@@ -538,7 +538,7 @@ fn an_unreadable_file_fails_the_run_with_python_s_os_error() {
 }
 
 #[test]
-fn an_unlistable_directory_fails_the_run_with_python_s_os_error() {
+fn an_unlistable_directory_fails_the_run_on_its_gitignore_as_python_does() {
     let tmp = TempDir::new();
     let locked = tmp.path().join("locked");
     std::fs::create_dir(&locked).unwrap();
@@ -552,7 +552,11 @@ fn an_unlistable_directory_fails_the_run_with_python_s_os_error() {
 
     assert_eq!(
         result.unwrap_err(),
-        format!("[Errno 13] Permission denied: '{}'", locked.display())
+        // `Path.is_file()` on `locked/.gitignore` raises before `iterdir` is reached.
+        format!(
+            "[Errno 13] Permission denied: '{}'",
+            locked.join(".gitignore").display()
+        )
     );
 }
 

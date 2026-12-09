@@ -184,8 +184,20 @@ fn spec_anchored_at(anchor: &Path, patterns: Vec<String>) -> Specs {
 
 fn gitignore_at(directory: &Path) -> Result<Specs, String> {
     let gitignore = pure_path(&directory.join(".gitignore"));
-    if !gitignore.is_file() {
-        return Ok(Vec::new());
+    // `Path.is_file()` only swallows ENOENT, ENOTDIR, EBADF and ELOOP; anything else,
+    // such as EACCES inside an unreadable directory, propagates as an OSError.
+    match std::fs::metadata(&gitignore) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(Vec::new()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOENT | libc::ENOTDIR | libc::EBADF | libc::ELOOP)
+            ) =>
+        {
+            return Ok(Vec::new())
+        }
+        Err(error) => return Err(os_error(&error, &gitignore)),
     }
     let bytes = std::fs::read(&gitignore).map_err(|error| os_error(&error, &gitignore))?;
     // Python lets this UnicodeDecodeError escape main.py as a traceback.
