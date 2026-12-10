@@ -1,0 +1,159 @@
+# Config discovery (noprim.toml vs pyproject [tool.noprim], the repo-root
+# boundary), malformed and mistyped files, and per-path overrides.
+
+[[scenario]]
+name = "config/discovery"
+fixture = "basic"
+git = true
+[scenario.files]
+"sub/b.py" = '''
+def b(x: str, y: int) -> bool: ...
+'''
+[scenario.cases]
+none = ["check", "."]
+noprim-toml = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"]\n" } }
+pyproject = { argv = ["check", "."], files = { "pyproject.toml" = "[project]\nname = \"x\"\n\n[tool.noprim]\nallow = [\"str\"]\n" } }
+noprim-toml-wins = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"]\n", "pyproject.toml" = "[tool.noprim]\nallow = [\"int\"]\n" } }
+noprim-toml-wins-over-malformed-pyproject = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"]\n", "pyproject.toml" = "[tool.noprim\n" } }
+pyproject-without-table-continues = { argv = ["check", "."], cwd = "sub", files = { "noprim.toml" = "allow = [\"str\"]\n", "sub/pyproject.toml" = "[project]\nname = \"x\"\n" } }
+pyproject-other-tool-continues = { argv = ["check", "."], cwd = "sub", files = { "noprim.toml" = "allow = [\"str\"]\n", "sub/pyproject.toml" = "[tool.ruff]\nline-length = 1\n" } }
+empty-table-stops = { argv = ["check", "."], cwd = "sub", files = { "noprim.toml" = "allow = [\"str\"]\n", "sub/pyproject.toml" = "[tool.noprim]\n" } }
+empty-noprim-toml-stops = { argv = ["check", "."], cwd = "sub", files = { "noprim.toml" = "allow = [\"str\"]\n", "sub/noprim.toml" = "" } }
+parent-config-from-subdir = { argv = ["check", "."], cwd = "sub", files = { "noprim.toml" = "allow = [\"str\"]\n" } }
+discovered-from-cwd-not-target = { argv = ["check", "sub"], files = { "sub/noprim.toml" = "allow = [\"str\"]\n" } }
+noprim-toml-is-directory = { argv = ["check", "."], dirs = ["noprim.toml"], files = { "pyproject.toml" = "[tool.noprim]\nallow = [\"int\"]\n" } }
+dotted-table = { argv = ["check", "."], files = { "pyproject.toml" = "tool.noprim.allow = [\"str\"]\n" } }
+inline-table = { argv = ["check", "."], files = { "pyproject.toml" = "tool = { noprim = { allow = [\"str\"] } }\n" } }
+tool-not-a-table = { argv = ["check", "."], files = { "pyproject.toml" = "tool = 3\n" } }
+noprim-not-a-table = { argv = ["check", "."], files = { "pyproject.toml" = "[tool]\nnoprim = 3\n" } }
+nested-tool-table-in-noprim-toml = { argv = ["check", "."], files = { "noprim.toml" = "[tool.noprim]\nallow = [\"str\"]\n" } }
+uppercase-name-not-config = { argv = ["check", "."], files = { "NOPRIM.toml" = "allow = [\"Enum\"]\n" } }
+
+[[scenario]]
+name = "config/repo-boundary"
+description = "the search walks up to the first directory holding .git and no further"
+[scenario.files]
+"noprim.toml" = "allow = [\"str\"]\n"
+"repo/a.py" = '''
+def a(x: str, y: int) -> None: ...
+'''
+"repo/sub/b.py" = '''
+def b(x: str, y: int) -> None: ...
+'''
+[scenario.cases]
+above-repo-root-ignored = { argv = ["check", "."], cwd = "repo", git = ["repo"] }
+above-repo-root-from-subdir = { argv = ["check", "."], cwd = "repo/sub", git = ["repo"] }
+no-repo-only-cwd = { argv = ["check", "."], cwd = "repo" }
+no-repo-only-cwd-subdir = { argv = ["check", "."], cwd = "repo/sub", files = { "repo/noprim.toml" = "allow = [\"int\"]\n" } }
+repo-root-config = { argv = ["check", "."], cwd = "repo/sub", git = ["repo"], files = { "repo/noprim.toml" = "allow = [\"int\"]\n" } }
+git-file-is-a-boundary = { argv = ["check", "."], cwd = "repo/sub", files = { "repo/.git" = "gitdir: ../x\n" } }
+outer-repo = { argv = ["check", "."], cwd = "repo/sub", git = true }
+
+[[scenario]]
+name = "config/malformed"
+fixture = "basic"
+[scenario.cases]
+toml-syntax = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"\n" } }
+toml-duplicate-key = { argv = ["check", "."], files = { "noprim.toml" = "allow = []\nallow = []\n" } }
+toml-bare-string = { argv = ["check", "."], files = { "noprim.toml" = "allow = str\n" } }
+toml-bom = { argv = ["check", "."], files = { "noprim.toml" = "﻿allow = [\"str\"]\n" } }
+toml-not-utf8 = { argv = ["check", "."], raw = { "noprim.toml" = "# é\nallow = []\n" } }
+pyproject-syntax = { argv = ["check", "."], files = { "pyproject.toml" = "[tool.noprim\n" } }
+pyproject-syntax-without-table = { argv = ["check", "."], files = { "pyproject.toml" = "[project\n" } }
+pyproject-bom = { argv = ["check", "."], files = { "pyproject.toml" = "﻿[tool.noprim]\nallow = [\"str\"]\n" } }
+unknown-key = { argv = ["check", "."], files = { "noprim.toml" = "selct = [\"NOPRIM001\"]\n" } }
+unknown-keys = { argv = ["check", "."], files = { "noprim.toml" = "zeta = 1\nalpha = 2\n" } }
+unknown-key-pyproject = { argv = ["check", "."], files = { "pyproject.toml" = "[tool.noprim]\nlinelength = 3\n" } }
+unknown-key-and-valid-flag = { argv = ["check", "--allow", "str", "."], files = { "noprim.toml" = "selct = []\n" } }
+unknown-key-with-help = { argv = ["check", "--help"], files = { "noprim.toml" = "selct = []\n" } }
+allow-string = { argv = ["check", "."], files = { "noprim.toml" = "allow = \"str\"\n" } }
+allow-ints = { argv = ["check", "."], files = { "noprim.toml" = "allow = [1, 2]\n" } }
+preset-unknown = { argv = ["check", "."], files = { "noprim.toml" = "preset = \"strict\"\n" } }
+preset-list = { argv = ["check", "."], files = { "noprim.toml" = "preset = [\"core\"]\n" } }
+select-string = { argv = ["check", "."], files = { "noprim.toml" = "select = \"NOPRIM001\"\n" } }
+exclude-number = { argv = ["check", "."], files = { "noprim.toml" = "exclude = [1]\n" } }
+extend-root-models-table = { argv = ["check", "."], files = { "noprim.toml" = "[extend-root-models]\nx = 1\n" } }
+per-path-table-not-array = { argv = ["check", "."], files = { "noprim.toml" = "[per-path]\npaths = [\"a.py\"]\n" } }
+per-path-missing-paths = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\nallow = [\"str\"]\n" } }
+per-path-unknown-key = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"a.py\"]\n\n[[per-path]]\npaths = [\"b.py\"]\nselct = [\"NOPRIM001\"]\n" } }
+per-path-select-not-allowed = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"a.py\"]\nselect = [\"NOPRIM001\"]\n" } }
+per-path-exclude-not-allowed = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"a.py\"]\nexclude = [\"x\"]\n" } }
+per-path-paths-string = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = \"a.py\"\n" } }
+several-errors = { argv = ["check", "."], files = { "noprim.toml" = "allow = \"str\"\npreset = \"x\"\nbogus = 1\n[[per-path]]\nallow = 3\n" } }
+
+[[scenario]]
+name = "config/validation"
+fixture = "basic"
+[scenario.cases]
+allow-not-denied = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"Enum\"]\n" } }
+allow-and-deny = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"]\ndeny = [\"str\"]\n" } }
+allow-top-type = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"Any\"]\n" } }
+allow-empty-name = { argv = ["check", "."], files = { "noprim.toml" = "deny = [\"\"]\n" } }
+deny-top-type = { argv = ["check", "."], files = { "noprim.toml" = "deny = [\"Any\"]\n", "any.py" = "from typing import Any\n\n\ndef f(x: Any) -> None: ...\n" } }
+cli-allow-conflicts-with-config-deny = { argv = ["check", "--allow", "str", "."], files = { "noprim.toml" = "deny = [\"str\"]\n" } }
+cli-deny-replaces-config-deny = { argv = ["check", "--deny", "Enum", "--allow", "str", "."], files = { "noprim.toml" = "deny = [\"str\"]\n" } }
+cli-allow-replaces-config-allow = { argv = ["check", "--allow", "int", "."], files = { "noprim.toml" = "allow = [\"str\"]\n" } }
+cli-flag-fixes-bad-config-value = { argv = ["check", "--allow", "str", "."], files = { "noprim.toml" = "allow = [\"Enum\"]\n" } }
+config-error-before-missing-path = { argv = ["check", "nope.py"], files = { "noprim.toml" = "allow = [\"Enum\"]\n" } }
+every-key = { argv = ["check", "."], files = { "noprim.toml" = '''
+allow = ["str"]
+deny = ["Enum"]
+exclude = ["generated/**"]
+ignore-names = ["kwargs", "size"]
+ignore-param-names = ["value", "*_contains"]
+ignore-attribute-names = ["_*"]
+ignore-inner-classes = ["Meta"]
+exempt-typer-args = true
+extend-root-models = ["FrozenRootModel"]
+preset = "core"
+extend-select = ["NOPRIM004"]
+ignore = ["NOPRIM002"]
+''' } }
+
+[[scenario]]
+name = "config/per-path"
+fixture = "project"
+[scenario.cases]
+readme-example = { argv = ["check", "."], files = { "noprim.toml" = '''
+[[per-path]]
+paths = ["domain/**", "api/**"]
+deny = ["Enum", "Flag"]
+
+[[per-path]]
+paths = ["tests/**", "django_app/**"]
+allow = ["str", "int", "bool"]
+ignore = ["NOPRIM002"]
+ignore-param-names = ["name", "value"]
+ignore-inner-classes = ["Meta"]
+''' } }
+negated-paths = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"**/*.py\", \"!pkg/**\"]\nallow = [\"str\"]\n" } }
+basename-matches-any-depth = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"core.py\", \"test_*.py\"]\nallow = [\"str\"]\n" } }
+anchored-pattern = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"/top.py\", \"sub/\"]\nallow = [\"str\"]\n" } }
+every-matching-entry-contributes = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"str\"]\n\n[[per-path]]\npaths = [\"legacy/old.py\"]\nallow = [\"int\"]\nignore = [\"NOPRIM002\"]\n" } }
+two-entries-allow-and-deny-same = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"str\"]\n\n[[per-path]]\npaths = [\"legacy/**\"]\ndeny = [\"str\"]\n" } }
+relax-top-level-deny = { argv = ["check", "."], files = { "noprim.toml" = "deny = [\"Enum\"]\n\n[[per-path]]\npaths = [\"domain/**\"]\nallow = [\"Enum\"]\n" } }
+reinclude-ignored-name = { argv = ["check", "."], files = { "noprim.toml" = "ignore-names = [\"value\", \"name\"]\n\n[[per-path]]\npaths = [\"api/**\"]\nignore-param-names = [\"!value\"]\n" } }
+ignore-names-override = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"domain/**\"]\nignore-names = [\"name\", \"count\"]\nignore-attribute-names = [\"raw\"]\n" } }
+ignore-prefix = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"pkg/**\"]\nignore = [\"NOPRIM00\"]\n" } }
+ignore-unselected-is-fine = { argv = ["check", "--select", "NOPRIM001", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"pkg/**\"]\nignore = [\"NOPRIM003\"]\n" } }
+cli-ignore-keeps-per-path = { argv = ["check", "--ignore", "NOPRIM003", "."], files = { "noprim.toml" = "ignore = [\"NOPRIM001\"]\n\n[[per-path]]\npaths = [\"legacy/**\"]\nignore = [\"NOPRIM002\"]\n" } }
+anchored-at-config-from-subdir = { argv = ["check", "."], cwd = "pkg", files = { "noprim.toml" = "[[per-path]]\npaths = [\"pkg/sub/**\"]\nallow = [\"str\"]\n" } }
+file-outside-anchor = { argv = ["check", "../top.py", "."], cwd = "pkg", files = { "pkg/noprim.toml" = "[[per-path]]\npaths = [\"*.py\"]\nallow = [\"str\"]\n" } }
+empty-paths = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = []\nallow = [\"str\"]\n" } }
+pyproject-per-path = { argv = ["check", "."], files = { "pyproject.toml" = "[tool.noprim]\nallow = [\"bool\"]\n\n[[tool.noprim.per-path]]\npaths = [\"legacy/**\"]\nallow = [\"str\"]\n" } }
+
+[[scenario]]
+name = "config/per-path-errors"
+fixture = "project"
+[scenario.cases]
+allow-not-denied = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"Enum\"]\n" } }
+allow-not-denied-several-paths = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\", \"api/**\"]\nallow = [\"Enum\", \"Alpha\"]\n" } }
+allow-already-allowed-at-top = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"str\"]\n\n[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"str\"]\n" } }
+allow-and-deny = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"str\"]\ndeny = [\"str\"]\n" } }
+allow-top-type = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"Any\"]\n" } }
+empty-name = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\ndeny = [\"\"]\n" } }
+unknown-ignore = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nignore = [\"NOPRIM9\"]\n" } }
+second-entry = { argv = ["check", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"api/**\"]\nallow = [\"str\"]\n\n[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"Enum\"]\n" } }
+top-level-error-wins = { argv = ["check", "."], files = { "noprim.toml" = "allow = [\"Zeta\"]\n\n[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"Enum\"]\n" } }
+top-level-selector-first = { argv = ["check", "."], files = { "noprim.toml" = "select = [\"X\"]\nallow = [\"Zeta\"]\n" } }
+cli-deny-makes-per-path-valid = { argv = ["check", "--deny", "Enum", "."], files = { "noprim.toml" = "[[per-path]]\npaths = [\"legacy/**\"]\nallow = [\"Enum\"]\n" } }

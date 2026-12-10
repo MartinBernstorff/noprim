@@ -97,10 +97,10 @@ tasks:
       - '@group(manifests)'
 
   # Dogfooding: the shipped defaults, no config file and no --allow flags. The doc
-  # fixtures are deliberately full of violations, so they are the one thing not held
-  # to them.
+  # fixtures are deliberately full of violations, as are the Rust port's oracle
+  # corpora and the parity scenarios, so they are the things not held to them.
   noprim:
-    script: 'uv run noprim check --exclude "docs-support/fixtures/**" .'
+    script: 'uv run noprim check --exclude "docs-support/fixtures/**" --exclude "crates/**" --exclude "parity/**" .'
     inputs:
       - '@group(sources)'
       - '@group(manifests)'

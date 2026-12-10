@@ -1,0 +1,44 @@
+# ignore-names / ignore-param-names / ignore-attribute-names: gitignore globs
+# matched against the qualname's leaf, by surface.
+
+[[scenario]]
+name = "names/flags"
+fixture = "names"
+[scenario.cases]
+none = ["check", "."]
+names-exact = ["check", "--ignore-names", "kwargs", "--ignore-names", "size", "."]
+names-return-not-skipped = ["check", "--ignore-names", "value", "--ignore-names", "size", "."]
+param-names = ["check", "--ignore-param-names", "name", "--ignore-param-names", "value", "."]
+attribute-names = ["check", "--ignore-attribute-names", "value", "."]
+param-glob-suffix = ["check", "--ignore-param-names", "*_contains", "."]
+attribute-glob-prefix = ["check", "--ignore-attribute-names", "_*", "."]
+attribute-glob-dunder = ["check", "--ignore-attribute-names", "__*", "."]
+glob-star-all = ["check", "--ignore-names", "*", "."]
+glob-star-negated = ["check", "--ignore-names", "*", "--ignore-names", "!value", "."]
+negated-first-then-star = ["check", "--ignore-names", "!value", "--ignore-names", "*", "."]
+glob-question = ["check", "--ignore-names", "?ize", "."]
+glob-class = ["check", "--ignore-names", "[nv]*", "."]
+glob-doublestar = ["check", "--ignore-names", "**", "."]
+glob-dir-only = ["check", "--ignore-names", "size/", "."]
+glob-slash = ["check", "--ignore-names", "Factory/size", "."]
+glob-anchored = ["check", "--ignore-names", "/size", "."]
+glob-escaped = ["check", "--ignore-names", "\\!value", "--ignore-names", "\\#x", "."]
+glob-comment = ["check", "--ignore-names", "#size", "."]
+glob-trailing-space = ["check", "--ignore-names", "size ", "."]
+empty-pattern = ["check", "--ignore-names", "", "."]
+skips-every-rule = ["check", "--ignore-param-names", "kwargs", "--ignore-attribute-names", "kwargs", "--deny", "Any", "."]
+param-and-names-combined = ["check", "--ignore-names", "size", "--ignore-param-names", "!size", "."]
+statistics-counts-suppressed = ["check", "--ignore-names", "*", "--statistics", "."]
+
+[[scenario]]
+name = "names/config"
+fixture = "names"
+[scenario.cases]
+ignore-names = { argv = ["check", "."], files = { "noprim.toml" = "ignore-names = [\"kwargs\", \"size\"]\n" } }
+param-and-attribute = { argv = ["check", "."], files = { "noprim.toml" = "ignore-param-names = [\"value\", \"*_contains\"]\nignore-attribute-names = [\"_*\"]\n" } }
+cli-replaces-config = { argv = ["check", "--ignore-names", "value", "."], files = { "noprim.toml" = "ignore-names = [\"kwargs\", \"size\"]\n" } }
+cli-other-key-keeps-config = { argv = ["check", "--ignore-param-names", "value", "."], files = { "noprim.toml" = "ignore-names = [\"kwargs\", \"size\"]\n" } }
+underscore-key-spelling = { argv = ["check", "."], files = { "noprim.toml" = "ignore_names = [\"size\"]\n" } }
+both-key-spellings = { argv = ["check", "."], files = { "noprim.toml" = "ignore_names = [\"size\"]\nignore-names = [\"value\"]\n" } }
+wrong-type = { argv = ["check", "."], files = { "noprim.toml" = "ignore-names = \"size\"\n" } }
+wrong-item-type = { argv = ["check", "."], files = { "noprim.toml" = "ignore-names = [true, 1]\n" } }

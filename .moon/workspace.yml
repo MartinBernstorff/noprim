@@ -6,6 +6,7 @@ projects:
   noprim-core: 'packages/noprim-core'
   noprim-io: 'packages/noprim-io'
   noprim-cli: 'packages/noprim-cli'
+  noprim-rs: 'crates/noprim'
 
 vcs:
   defaultBranch: 'main'

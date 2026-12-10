@@ -1,0 +1,229 @@
+# Which files get checked: path arguments, the directory walk, .gitignore files,
+# exclude, and symlinks.
+
+[[scenario]]
+name = "walk/paths"
+fixture = "project"
+[scenario.cases]
+dot = ["check", "."]
+no-arguments = ["check"]
+no-arguments-in-subdir = { argv = ["check"], cwd = "pkg" }
+directory = ["check", "pkg"]
+directory-trailing-slash = ["check", "pkg/"]
+file = ["check", "pkg/core.py"]
+file-and-directory = ["check", "top.py", "pkg"]
+directory-then-file = ["check", "pkg", "top.py"]
+duplicate-file = ["check", "top.py", "top.py"]
+duplicate-via-directory = ["check", ".", "top.py"]
+duplicate-dot-slash = ["check", "./top.py", "top.py"]
+duplicate-nested = ["check", "pkg", "pkg/core.py", "pkg/sub"]
+duplicate-dotdot = ["check", "pkg/../top.py", "top.py"]
+absolute-file = ["check", "{root}/top.py"]
+absolute-directory = ["check", "{root}/pkg"]
+absolute-and-relative = ["check", "{root}/top.py", "top.py"]
+parent-relative = { argv = ["check", "../top.py", "../pkg"], cwd = "scripts" }
+non-python-file = ["check", "notes.txt"]
+stub-file = ["check", "stub.pyi"]
+directory-named-py = ["check", "data.py"]
+hidden-directory = ["check", ".hidden"]
+empty-string-path = ["check", ""]
+dot-dot-from-subdir = { argv = ["check", ".."], cwd = "pkg/sub" }
+
+[[scenario]]
+name = "walk/missing"
+fixture = "project"
+[scenario.cases]
+one = ["check", "nope.py"]
+several = ["check", "nope.py", "gone/", "also/missing.py"]
+with-existing = ["check", "top.py", "nope.py"]
+missing-dir = ["check", "nowhere"]
+missing-json = ["check", "--output-format", "json", "nope.py"]
+missing-quiet = ["check", "-q", "nope.py"]
+missing-absolute = ["check", "{root}/nope.py"]
+missing-with-config-error = { argv = ["check", "nope.py"], files = { "noprim.toml" = "bogus = 1\n" } }
+
+[[scenario]]
+name = "walk/empty"
+dirs = ["empty"]
+[scenario.files]
+"only.txt" = "hello\n"
+[scenario.cases]
+empty-directory = ["check", "empty"]
+no-python = ["check", "."]
+no-python-json = ["check", "--output-format", "json", "."]
+no-python-statistics = ["check", "--statistics", "."]
+
+[[scenario]]
+name = "walk/gitignore"
+fixture = "project"
+[scenario.files]
+".gitignore" = '''
+# build output
+build/
+generated
+*.txt
+
+/top.py
+!pkg/keep.py
+'''
+"pkg/.gitignore" = '''
+sub/
+*.py
+!core.py
+'''
+"pkg/keep.py" = '''
+def keep(x: str) -> None: ...
+'''
+"pkg/other.py" = '''
+def other(x: str) -> None: ...
+'''
+"nested/top.py" = '''
+def nested_top(x: str) -> None: ...
+'''
+"nested/build" = "not a directory\n"
+"nested/deeper/.gitignore" = '''
+\#hash.py
+trailing.py
+'''
+"nested/deeper/#hash.py" = '''
+def hashed(x: str) -> None: ...
+'''
+"nested/deeper/trailing.py" = '''
+def trailing(x: str) -> None: ...
+'''
+"nested/deeper/kept.py" = '''
+def kept(x: str) -> None: ...
+'''
+[scenario.cases]
+walk = ["check", "."]
+subdirectory-inherits-root = ["check", "pkg"]
+deep-subdirectory = ["check", "nested/deeper"]
+explicit-ignored-file = ["check", "top.py", "build/out.py", "pkg/sub/deep.py"]
+explicit-ignored-directory = ["check", "build"]
+from-subdirectory = { argv = ["check", "."], cwd = "pkg" }
+no-arguments = ["check"]
+
+[[scenario]]
+name = "walk/gitignore-negation"
+git = true
+argv = ["check", "."]
+[scenario.files]
+".gitignore" = '''
+ignored/
+!ignored/back.py
+*.py
+!keep*.py
+logs/**
+!logs/important/
+'''
+"ignored/back.py" = '''
+def back(x: str) -> None: ...
+'''
+"keep.py" = '''
+def keep(x: str) -> None: ...
+'''
+"keep_too.py" = '''
+def keep_too(x: str) -> None: ...
+'''
+"drop.py" = '''
+def drop(x: str) -> None: ...
+'''
+"logs/a.py" = '''
+def log_a(x: str) -> None: ...
+'''
+"logs/important/keep_b.py" = '''
+def log_b(x: str) -> None: ...
+'''
+
+[[scenario]]
+name = "walk/gitignore-boundary"
+description = "only .gitignore files from the repo root down count; without a .git only the walked directory's own"
+[scenario.files]
+".gitignore" = "*.py\n"
+"outside.py" = '''
+def outside(x: str) -> None: ...
+'''
+"repo/.gitignore" = "skipped.py\n"
+"repo/kept.py" = '''
+def kept(x: str) -> None: ...
+'''
+"repo/skipped.py" = '''
+def skipped(x: str) -> None: ...
+'''
+"repo/sub/.gitignore" = "local.py\n"
+"repo/sub/local.py" = '''
+def local(x: str) -> None: ...
+'''
+"repo/sub/visible.py" = '''
+def visible(x: str) -> None: ...
+'''
+"norepo/.gitignore" = "hidden.py\n"
+"norepo/hidden.py" = '''
+def hidden(x: str) -> None: ...
+'''
+"norepo/sub/shown.py" = '''
+def shown(x: str) -> None: ...
+'''
+"norepo/sub/hidden.py" = '''
+def hidden_too(x: str) -> None: ...
+'''
+[scenario.cases]
+repo-root = { argv = ["check", "."], cwd = "repo", git = ["repo"] }
+repo-subdirectory = { argv = ["check", "sub"], cwd = "repo", git = ["repo"] }
+repo-from-inside = { argv = ["check", "."], cwd = "repo/sub", git = ["repo"] }
+repo-git-file = { argv = ["check", "."], cwd = "repo", files = { "repo/.git" = "gitdir: /nowhere\n" } }
+no-repo-target = { argv = ["check", "."], cwd = "norepo" }
+no-repo-subdirectory = { argv = ["check", "sub"], cwd = "norepo" }
+no-repo-from-top = ["check", "norepo", "repo"]
+nested-repo = { argv = ["check", "."], git = ["", "repo"] }
+
+[[scenario]]
+name = "walk/exclude"
+fixture = "project"
+[scenario.cases]
+flag = ["check", "--exclude", "generated/**", "--exclude", "build", "."]
+flag-glob = ["check", "--exclude", "*.py", "."]
+flag-negation = ["check", "--exclude", "*.py", "--exclude", "!pkg/**", "."]
+flag-anchored = ["check", "--exclude", "/top.py", "."]
+flag-dir-only = ["check", "--exclude", "data.py/", "."]
+flag-from-subdir = { argv = ["check", "--exclude", "pkg/sub/**", "."], cwd = "pkg" }
+flag-relative-to-subdir-does-not-match = { argv = ["check", "--exclude", "sub/**", "."], cwd = "pkg" }
+explicit-excluded-file = ["check", "--exclude", "generated/**", "generated/gen.py"]
+config = { argv = ["check", "."], files = { "noprim.toml" = "exclude = [\"generated/**\", \"legacy\"]\n" } }
+config-anchored-from-subdir = { argv = ["check", "."], cwd = "pkg", files = { "noprim.toml" = "exclude = [\"pkg/sub\"]\n" } }
+config-in-subdir-anchors-there = { argv = ["check", "."], cwd = "pkg", files = { "pkg/noprim.toml" = "exclude = [\"sub\"]\n" } }
+cli-replaces-config = { argv = ["check", "--exclude", "build", "."], files = { "noprim.toml" = "exclude = [\"generated/**\"]\n" } }
+target-outside-anchor = { argv = ["check", "--exclude", "*.py", "../.."], cwd = "pkg/sub", files = { "pkg/sub/noprim.toml" = "" } }
+
+[[scenario]]
+name = "walk/exclude-without-repo"
+description = "with no config and no .git, exclude anchors at the walked directory"
+[scenario.files]
+"a/b/c.py" = '''
+def c(x: str) -> None: ...
+'''
+"a/d.py" = '''
+def d(x: str) -> None: ...
+'''
+[scenario.cases]
+root = ["check", "--exclude", "a/b", "."]
+subdir = ["check", "--exclude", "b", "a"]
+subdir-full-path = ["check", "--exclude", "a/b", "a"]
+
+[[scenario]]
+name = "walk/symlinks"
+fixture = "project"
+[scenario.symlinks]
+"link.py" = "top.py"
+"linkdir" = "pkg"
+"broken.py" = "nowhere.py"
+"loop.py" = "loop.py"
+"pkg/up" = ".."
+[scenario.cases]
+walk = ["check", "."]
+explicit-file-link = ["check", "link.py"]
+explicit-file-link-and-target = ["check", "link.py", "top.py"]
+explicit-dir-link = ["check", "linkdir"]
+broken-link = ["check", "broken.py"]
+loop-link = ["check", "loop.py"]
+baseline = ["check", "--baseline", ".noprim", "link.py", "top.py"]

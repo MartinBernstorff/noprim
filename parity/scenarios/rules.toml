@@ -1,0 +1,98 @@
+# Every rule code, and how preset / select / extend-select / ignore combine,
+# from the command line and from the config file.
+
+[[scenario]]
+name = "rules/everything"
+description = "every fixture at once, NOPRIM007 included"
+fixture = ["rules", "annotations", "exempt", "pytest", "typer", "nested", "names", "suppress", "unicode", "tabs"]
+argv = ["check", "--extend-select", "NOPRIM007", "."]
+
+[[scenario]]
+name = "rules/select"
+fixture = "rules"
+[scenario.cases]
+default = ["check", "."]
+preset-all = ["check", "--preset", "all", "."]
+preset-core = ["check", "--preset", "core", "."]
+noprim001 = ["check", "--select", "NOPRIM001", "."]
+noprim002 = ["check", "--select", "NOPRIM002", "."]
+noprim003 = ["check", "--select", "NOPRIM003", "."]
+noprim004 = ["check", "--select", "NOPRIM004", "."]
+noprim005 = ["check", "--select", "NOPRIM005", "."]
+noprim006 = ["check", "--select", "NOPRIM006", "."]
+noprim007 = ["check", "--select", "NOPRIM007", "."]
+prefix-all = ["check", "--select", "NOPRIM", "."]
+prefix-00 = ["check", "--select", "NOPRIM00", "."]
+prefix-n = ["check", "--select", "N", "."]
+empty-selector = ["check", "--select", "", "."]
+two-selects = ["check", "--select", "NOPRIM001", "--select", "NOPRIM005", "."]
+select-overrides-preset = ["check", "--preset", "core", "--select", "NOPRIM004", "."]
+extend-007 = ["check", "--extend-select", "NOPRIM007", "."]
+core-extend-004 = ["check", "--preset", "core", "--extend-select", "NOPRIM004", "."]
+core-extend-prefix = ["check", "--preset", "core", "--extend-select", "NOPRIM00", "."]
+select-and-extend = ["check", "--select", "NOPRIM003", "--extend-select", "NOPRIM006", "."]
+ignore-002 = ["check", "--ignore", "NOPRIM002", "."]
+ignore-prefix-everything = ["check", "--ignore", "NOPRIM", "."]
+ignore-wins-over-select = ["check", "--select", "NOPRIM001", "--ignore", "NOPRIM001", "."]
+ignore-wins-over-extend = ["check", "--extend-select", "NOPRIM007", "--ignore", "NOPRIM007", "."]
+ignore-unselected = ["check", "--preset", "core", "--ignore", "NOPRIM007", "."]
+all-four = ["check", "--preset", "core", "--select", "NOPRIM00", "--extend-select", "NOPRIM007", "--ignore", "NOPRIM002", "."]
+
+[[scenario]]
+name = "rules/unknown-selector"
+fixture = "rules"
+[scenario.cases]
+select = ["check", "--select", "NOPRIM999", "."]
+extend-select = ["check", "--extend-select", "FOO", "."]
+ignore = ["check", "--ignore", "E501", "."]
+lowercase = ["check", "--select", "noprim001", "."]
+several = ["check", "--select", "A", "--select", "NOPRIM001", "--select", "B", "."]
+extend-and-ignore = ["check", "--extend-select", "X1", "--ignore", "X2", "."]
+too-long = ["check", "--select", "NOPRIM0011", "."]
+whitespace = ["check", "--select", " NOPRIM001", "."]
+
+[[scenario]]
+name = "rules/config"
+fixture = "rules"
+[scenario.cases]
+preset-core = { argv = ["check", "."], files = { "noprim.toml" = "preset = \"core\"\n" } }
+select-empty-list = { argv = ["check", "."], files = { "noprim.toml" = "select = []\n" } }
+select-in-config = { argv = ["check", "."], files = { "noprim.toml" = "select = [\"NOPRIM006\"]\n" } }
+cli-select-replaces-config = { argv = ["check", "--select", "NOPRIM002", "."], files = { "noprim.toml" = "select = [\"NOPRIM006\"]\n" } }
+extend-select-in-config = { argv = ["check", "."], files = { "noprim.toml" = "preset = \"core\"\nextend-select = [\"NOPRIM007\", \"NOPRIM005\"]\n" } }
+ignore-in-config = { argv = ["check", "."], files = { "noprim.toml" = "ignore = [\"NOPRIM002\", \"NOPRIM004\"]\n" } }
+cli-ignore-replaces-config = { argv = ["check", "--ignore", "NOPRIM001", "."], files = { "noprim.toml" = "ignore = [\"NOPRIM002\"]\n" } }
+cli-preset-over-config = { argv = ["check", "--preset", "all", "."], files = { "noprim.toml" = "preset = \"core\"\n" } }
+unknown-select-in-config = { argv = ["check", "."], files = { "noprim.toml" = "select = [\"NOPE\"]\n" } }
+unknown-ignore-in-config = { argv = ["check", "."], files = { "noprim.toml" = "ignore = [\"NOPRIM008\"]\n" } }
+unknown-extend-in-config = { argv = ["check", "."], files = { "noprim.toml" = "extend-select = [\"PRIM\"]\n" } }
+
+[[scenario]]
+name = "rules/deny-list"
+fixture = ["rules", "annotations"]
+[scenario.cases]
+allow-str = ["check", "--allow", "str", "."]
+allow-several = ["check", "--allow", "str", "--allow", "int", "--allow", "bool", "."]
+allow-bool-silences-predicates = ["check", "--allow", "bool", "--extend-select", "NOPRIM007", "rules.py"]
+allow-list-keeps-inner = ["check", "--allow", "list", "rules.py"]
+deny-any = ["check", "--deny", "Any", "rules.py"]
+deny-object = ["check", "--deny", "object", "rules.py"]
+deny-domain-type = ["check", "--deny", "UserId", "--deny", "Order", "."]
+deny-subscript-head = ["check", "--deny", "Callable", "--deny", "Mapping", "--deny", "Optional", "."]
+deny-literal = ["check", "--deny", "Literal", "literals.py"]
+deny-string-annotation-name = ["check", "--deny", "Foo", "strings.py"]
+deny-none = ["check", "--deny", "None", "unions.py"]
+deny-attribute-leaf = ["check", "--deny", "upper", "--deny", "Ts", "--deny", "Options", "odd.py"]
+deny-and-allow-different = ["check", "--deny", "Enum", "--allow", "str", "."]
+allow-not-denied = ["check", "--allow", "Enum", "."]
+allow-not-denied-several = ["check", "--allow", "Zeta", "--allow", "Alpha", "."]
+allow-top-type = ["check", "--allow", "Any", "."]
+allow-object = ["check", "--allow", "object", "."]
+allow-both-top-types = ["check", "--allow", "object", "--allow", "Any", "."]
+allow-empty = ["check", "--allow", "", "."]
+deny-empty = ["check", "--deny", "", "."]
+allow-and-deny-same = ["check", "--allow", "str", "--deny", "str", "."]
+allow-and-deny-several-same = ["check", "--allow", "str", "--allow", "int", "--deny", "int", "--deny", "str", "."]
+conflict-before-top-type = ["check", "--allow", "Any", "--deny", "Any", "."]
+top-type-before-unknown = ["check", "--allow", "Enum", "--allow", "Any", "."]
+allow-denied-by-deny = ["check", "--deny", "Enum", "--allow", "Enum", "."]

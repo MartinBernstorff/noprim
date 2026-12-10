@@ -1,0 +1,139 @@
+# SyntaxWarnings ast.parse raises while noprim parses a file, printed on stderr by
+# Python's warnings machinery: `path:line: SyntaxWarning: msg` plus the source line
+# linecache re-reads from disk, stripped. ast.parse runs no compiler, so the compiler's
+# own warnings (`is` with a literal, asserting a tuple) never appear.
+
+[[scenario]]
+name = "warnings/kinds"
+fixture = "warns"
+[scenario.cases]
+text = ["check", "w.py"]
+json = ["check", "--output-format", "json", "w.py"]
+statistics = ["check", "--statistics", "w.py"]
+quiet = ["check", "--quiet", "w.py"]
+directory = ["check", "."]
+absolute = ["check", "{root}/w.py"]
+twice = ["check", "w.py", "{root}/w.py"]
+same-spelling-twice = ["check", "w.py", "./w.py", "w.py"]
+
+[[scenario]]
+name = "warnings/filters"
+fixture = "warns"
+[scenario.cases]
+ignore = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore" } }
+ignore-prefix = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "i" } }
+error = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error" } }
+error-syntaxwarning = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error::SyntaxWarning" } }
+error-other-category = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error::DeprecationWarning" } }
+error-on-line-4 = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error:::w:4" } }
+error-other-module = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error:::v" } }
+once = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "once" } }
+module = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "module" } }
+always = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "always" } }
+message = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore:INVALID ESCAPE" } }
+later-wins = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "default,ignore" } }
+earlier-loses = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore,default" } }
+mixed = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "error,ignore:invalid escape" } }
+empty-items = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = ",,ignore,," } }
+bad-action = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "bogus" } }
+bad-category = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore::Foo" } }
+not-a-category = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore::int" } }
+too-many-fields = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "a:b:c:d:e:f" } }
+bad-lineno = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "ignore::::x" } }
+bad-then-good = { argv = ["check", "w.py"], env = { PYTHONWARNINGS = "bogus,ignore" } }
+help-still-complains = { argv = ["--help"], env = { PYTHONWARNINGS = "bogus" } }
+
+[[scenario]]
+name = "warnings/failing-files"
+description = "warnings already raised stay printed; later ones depend on how the parse failed"
+[scenario.files]
+"generic.py" = '''
+x = "\d"
+x = 1 2
+y = 1if True else 2
+z = "\d"
+'''
+"indent.py" = '''
+x = "\d"
+  y = 1
+z = 1if True else 2
+'''
+"tokenizer.py" = '''
+x = 1if True else 2
+y = "\d"
+z = 0777
+w = 1if True else 2
+'''
+"unclosed.py" = '''
+x = "\d"
+y = (1if True else 2
+z = "\d"
+'''
+"decode.py" = "x = '\\d'\n"
+[scenario.raw]
+"latin.py" = "x = '\\d\u00e9'\n"
+[scenario.cases]
+generic = ["check", "generic.py"]
+indent = ["check", "indent.py"]
+tokenizer = ["check", "tokenizer.py"]
+unclosed = ["check", "unclosed.py"]
+not-utf8 = ["check", "latin.py"]
+all = ["check", "."]
+all-error = { argv = ["check", "."], env = { PYTHONWARNINGS = "error" } }
+
+[[scenario]]
+name = "warnings/source-lines"
+description = "the second line is whatever linecache reads back from disk"
+crlf = ["crlf.py"]
+[scenario.files]
+"crlf.py" = '''
+x = 1
+y = "\d"
+'''
+"no-newline.py" = '''
+x = 1
+y = "\d"'''
+"cookie.py" = '''
+# -*- coding: latin-1 -*-
+x = "é\d"
+'''
+"blank-then-cookie.py" = '''
+
+# coding: latin-1
+x = "é\d"
+'''
+"unknown-cookie.py" = '''
+# coding: klingon
+x = "\d"
+'''
+"ascii-cookie.py" = '''
+# coding: ascii
+x = "é\d"
+'''
+"feeds.py" = "\fx = \"\\d\"\f\n"
+"tabs.py" = "if True:\n\tx = \"\\d\"\t\n"
+"multiline.py" = '''
+x = """
+first
+\q"""
+y = f"""
+{1}
+\d"""
+'''
+"sub/deep.py" = '''
+x = "\d"
+'''
+[scenario.cases]
+crlf = ["check", "crlf.py"]
+no-newline = ["check", "no-newline.py"]
+cookie = ["check", "cookie.py"]
+blank-then-cookie = ["check", "blank-then-cookie.py"]
+unknown-cookie = ["check", "unknown-cookie.py"]
+ascii-cookie = ["check", "ascii-cookie.py"]
+feeds = ["check", "feeds.py"]
+tabs = ["check", "tabs.py"]
+multiline = ["check", "multiline.py"]
+subdir = ["check", "sub"]
+subdir-file = ["check", "sub/deep.py"]
+from-subdir = { argv = ["check", "deep.py", "../crlf.py"], cwd = "sub" }
+dotted = ["check", "./sub/../sub/deep.py"]

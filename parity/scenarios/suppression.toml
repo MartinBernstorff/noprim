@@ -1,0 +1,91 @@
+# `# noprim: ignore[...]` and `# noprim: ignore-file[...]` in every spelling, and
+# the suppressed count in the summary.
+
+[[scenario]]
+name = "suppression/comments"
+fixture = "suppress"
+[scenario.cases]
+all = ["check", "."]
+lines = ["check", "lines.py"]
+lines-json = ["check", "--output-format", "json", "lines.py"]
+lines-top-types = ["check", "--select", "NOPRIM004", "--select", "NOPRIM005", "lines.py"]
+file-level = ["check", "ff_all.py", "ff_codes.py", "ff_merged.py", "ff_mixed.py", "ff_late.py", "ff_after_code.py", "ff_empty.py", "ff_prose.py", "ff_same_line.py", "ff_blank_lines.py", "ff_only_comments.py"]
+quiet = ["check", "-q", "."]
+statistics = ["check", "--statistics", "."]
+statistics-json = ["check", "--statistics", "--output-format", "json", "."]
+
+[[scenario]]
+name = "suppression/count-reasons"
+description = "comment, file-comment, ignored-name and inner-class count; pytest and typer do not"
+fixture = ["suppress", "pytest", "typer", "nested", "names"]
+[scenario.cases]
+mixed = ["check", "--ignore-names", "value", "--ignore-inner-classes", "Meta", "--exempt-typer-args", "."]
+only-structural = ["check", "--exempt-typer-args", "test_things.py", "cli.py"]
+one-suppressed = ["check", "--ignore-attribute-names", "a", "nested.py"]
+
+[[scenario]]
+name = "suppression/edge"
+argv = ["check", "--extend-select", "NOPRIM007", "."]
+crlf = ["crlf_lines.py", "crlf_file.py"]
+[scenario.files]
+"strings.py" = '''
+x = "# noprim: ignore-file"
+def a(x: str) -> int: ...  # noprim: ignore[NOPRIM001]
+def b(x: str = "# noprim: ignore") -> int: ...
+def c(x: str) -> int: return "# noprim: ignore"
+def d(
+    x: str = """
+    # noprim: ignore
+""",
+) -> int: ...
+def e(x: str) -> int: ...  # "# noprim: ignore" in quotes inside a comment
+'''
+"continuation.py" = '''
+def a(x: str, \
+      y: int) -> int: ...  # noprim: ignore
+def b(x: str,
+      y: int) -> int: ...  # noprim: ignore[NOPRIM002]
+'''
+"multiline.py" = '''
+def f(
+    a: str,
+    b: int,  # noprim: ignore[NOPRIM001]
+    c: bool,  # noprim: ignore[NOPRIM002]
+) -> (
+    int  # noprim: ignore
+): ...
+
+
+class K:
+    x: str  # noprim: ignore[NOPRIM003]
+    y: int  # noprim: ignore[NOPRIM001]
+    z: str  # noprim: ignore[ NOPRIM003 ,NOPRIM001,, ]
+'''
+"predicate.py" = '''
+def is_ok() -> bool: ...  # noprim: ignore[NOPRIM002]
+def is_fine() -> bool: ...  # noprim: ignore[NOPRIM007]
+'''
+"crlf_lines.py" = '''
+def a(x: str) -> int: ...  # noprim: ignore
+def b(x: str) -> int: ...  # noprim: ignore[NOPRIM002]
+'''
+"crlf_file.py" = '''
+# noprim: ignore-file[NOPRIM001]
+def a(x: str) -> int: ...
+'''
+"encoding_cookie.py" = '''
+# -*- coding: utf-8 -*-
+# noprim: ignore-file
+def a(x: str) -> int: ...
+'''
+"decorator_first.py" = '''
+@decorator
+# noprim: ignore-file
+def a(x: str) -> int: ...
+'''
+"form_feed.py" = "\f# noprim: ignore-file\ndef a(x: str) -> int: ...\n"
+"tab_separated.py" = "def a(x: str) -> int: ...\t#\tnoprim:\tignore\t\n"
+"unicode_comment.py" = '''
+def a(x: str) -> int: ...  # ünïcode # noprim: ignore
+def b(x: str) -> int: ...  # noprim: ignore # ünïcode
+'''

@@ -1,0 +1,24 @@
+[package]
+name = "noprim"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "noprim"
+path = "src/main.rs"
+
+[dependencies]
+ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_python_ast = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+ruff_source_file = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+toml = { version = "0.8", features = ["preserve_order"] }
+indexmap = "2"
+clap = { version = "4", features = ["derive", "wrap_help"] }
+ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
+libc = "0.2"
+unicode-width = "0.2"

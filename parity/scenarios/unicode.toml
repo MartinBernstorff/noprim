@@ -1,0 +1,40 @@
+# Unicode identifiers (NFKC-normalised by the parser), columns as UTF-8 byte
+# offsets, non-ASCII paths, and how each output escapes them.
+
+[[scenario]]
+name = "unicode/identifiers"
+fixture = "unicode"
+[scenario.cases]
+text = ["check", "."]
+json = ["check", "--output-format", "json", "."]
+by-name = ["check", "--statistics", "--group-by", "name", "."]
+by-name-json = ["check", "--statistics", "--group-by", "name,type", "--output-format", "json", "."]
+ignore-unicode-name = ["check", "--ignore-names", "naïve", "--ignore-names", "名*", "."]
+ignore-nfkc-name = ["check", "--ignore-names", "full", "."]
+baseline-split = ["check", "--baseline", ".noprim", "."]
+baseline-single = ["check", "--baseline", "b.json", "--baseline-layout", "single", "."]
+
+[[scenario]]
+name = "unicode/paths"
+git = true
+[scenario.files]
+"ünï/fïlé.py" = '''
+def f(x: str) -> None: ...
+'''
+"with space/my file.py" = '''
+def g(y: int) -> None: ...
+'''
+"日本/コード.py" = '''
+def h(z: bytes) -> None: ...
+'''
+".gitignore" = '''
+日本/
+'''
+[scenario.cases]
+walk = ["check", "."]
+explicit-ignored = ["check", "日本/コード.py", "with space/my file.py"]
+json = ["check", "--output-format", "json", "."]
+by-path = ["check", "--statistics", "--group-by", "path", "."]
+baseline-split = ["check", "--baseline", ".noprim", "."]
+baseline-single = ["check", "--baseline", ".noprim.json", "--baseline-layout", "single", "."]
+exclude-unicode = ["check", "--exclude", "ünï/**", "."]
