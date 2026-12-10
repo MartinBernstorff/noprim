@@ -321,6 +321,12 @@ validation errors, `pathspec`, Typer's rich panels — the port reimplements it,
 fixtures generated from the Python side pin it. The generators sit beside the fixtures;
 rerun one after a dependency bump.
 
+**The Python patch version is part of the reference.** CPython fixes `ast.unparse` and
+`SyntaxWarning` positions in patch releases (3.13.0 and 3.13.5 disagree on both), so
+`.python-version`, `.prototools` and `.moon/toolchains.yml` pin the same `3.13.x` the
+fixtures were generated with. Bumping it means regenerating the fixtures and rerunning
+parity.
+
 `parity/run.py` is the acceptance test: it runs both CLIs in twin temp trees and diffs
 everything. The Python CLI processes files in hash-random order, so the harness sorts
 per-file output on both sides before comparing; nothing else is normalised but the
