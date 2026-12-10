@@ -12,6 +12,13 @@ fileGroups:
     - 'pyproject.toml'
     - 'packages/*/pyproject.toml'
     - 'uv.lock'
+  # The shipped `noprim` is the Rust binary, so anything that runs it reads these.
+  rust:
+    - 'Cargo.toml'
+    - 'Cargo.lock'
+    - 'rust-toolchain.toml'
+    - 'crates/noprim/Cargo.toml'
+    - 'crates/noprim/src/**/*'
   workflows:
     - '.github/workflows/*.yml'
     - '.github/dependabot.yml'
@@ -95,6 +102,7 @@ tasks:
     inputs:
       - '@group(sources)'
       - '@group(manifests)'
+      - '@group(rust)'
 
   # Dogfooding: the shipped defaults, no config file and no --allow flags. The doc
   # fixtures are deliberately full of violations, as are the Rust port's oracle
@@ -104,6 +112,7 @@ tasks:
     inputs:
       - '@group(sources)'
       - '@group(manifests)'
+      - '@group(rust)'
 
   # docs-support sits outside packages/*, so the per-package tasks never reach it.
   lint:

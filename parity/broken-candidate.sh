@@ -6,7 +6,7 @@
 set -uo pipefail
 
 here="$(cd "$(dirname "$(realpath "$0")")" && pwd)"
-reference="$here/../.venv/bin/noprim"
+reference="$here/reference/noprim"
 
 out="$(mktemp)"
 err="$(mktemp)"

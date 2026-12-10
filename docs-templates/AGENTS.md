@@ -43,9 +43,9 @@ the shape is declared in one place and dogfoods the deny-list.
 
 Dependencies point one way: `noprim-types` <- `noprim-core` <- `noprim-io` <- `noprim-cli`. Enforced by `tach` (`moon run :modularity`).
 
-Four modules, **one distribution**. The root `pyproject.toml` is the only publishable package (`noprim`); it owns the `noprim` script and vendors every module dir into a single wheel. It uses hatchling rather than `uv_build` because `uv_build`'s `module-root` is one directory and cannot reach across `packages/*`.
+**One distribution, and it ships Rust.** The root `pyproject.toml` is the only publishable package (`noprim`). It builds with maturin: the wheel's `noprim` script is the binary from `crates/noprim/`, and beside it sits `noprim_types`, the one module with a public import surface, which is why pydantic is the wheel's only dependency. `noprim-core`, `noprim-io` and `noprim-cli` are no longer shipped; they are the reference implementation the port is held to (see *Rust port*). `pytest.toml`'s `pythonpath` and `parity/reference/noprim` import them from source, and the dev group carries their dependencies.
 
-The per-package `pyproject.toml` files are **not** distributions — they have no `[build-system]` and are never built. They exist so `tach check-external` can enforce per-module external dependencies, which is what keeps `typer` out of `noprim-core`. Add a third-party dependency to both the module's manifest and the root's: the module's manifest satisfies `tach`, and the root's is what actually ships. Forgetting the root one usually surfaces as `moon run root:smoke` failing, though a lazily-imported dependency can slip past it.
+The per-package `pyproject.toml` files are **not** distributions — they have no `[build-system]` and are never built. They exist so `tach check-external` can enforce per-module external dependencies, which is what keeps `typer` out of `noprim-core`. Add a third-party dependency to the module's manifest, which satisfies `tach`, and to the root: `[project.dependencies]` if `noprim_types` needs it at runtime, the `dev` group otherwise.
 
 ## Baselines
 
@@ -312,8 +312,14 @@ documator is not a dev dependency: it requires Python 3.14 and this package supp
 ## Rust port
 
 `crates/noprim/` is a Rust port of the CLI, held to the Python implementation byte for
-byte: exit code, stdout, stderr and every file written. The Python is the reference, so
-a behaviour change lands in Python first and the port follows.
+byte: exit code, stdout, stderr and every file written. The Rust binary is what ships; the
+Python is the reference, so a behaviour change lands in Python first and the port
+follows. The venv's `noprim` is the Rust binary too — uv rebuilds it when a file in
+`[tool.uv] cache-keys` changes — so the harness runs the Python through
+`parity/reference/noprim`.
+
+Windows has no wheel: the port reproduces POSIX `pathlib`, and has no `WindowsPath`
+behaviour to match yet.
 
 Each Rust module names the Python module it mirrors. Where Python output comes from a
 library — `ast.unparse`, CPython's parser and its `SyntaxWarning`s, pydantic's
@@ -335,12 +341,12 @@ crashes with a traceback, and the run fails if one of them starts passing.
 
 ## Tooling
 
-- Tool settings live in each tool's own file — `ruff.toml`, `pyrefly.toml`, `tach.toml`, `pytest.toml` — **not** in `pyproject.toml`. Keeps config where the tool's docs say to look. Packaging is the exception: `[build-system]` and `[tool.hatch.build.*]` have nowhere else to live.
+- Tool settings live in each tool's own file — `ruff.toml`, `pyrefly.toml`, `tach.toml`, `pytest.toml` — **not** in `pyproject.toml`. Keeps config where the tool's docs say to look. Packaging is the exception: `[build-system]`, `[tool.maturin]` and `[tool.uv]` have nowhere else to live.
 - Commits are validated automatically by lefthook pre-commit hooks (`lefthook.yml`). Install with `lefthook install`.
 
 ## Releasing
 
-The version is not written down anywhere — `hatch-vcs` derives it from the git tag, and python-semantic-release derives the tag from commit messages. So **the PR title is the release note**, and it must be a [conventional commit](https://www.conventionalcommits.org/):
+The version is not written down anywhere — the crate says `0.0.0`, python-semantic-release derives the tag from commit messages, and `.github/scripts/stamp-version.sh` writes the tag's version into `Cargo.toml` and `Cargo.lock` before maturin builds. So **the PR title is the release note**, and it must be a [conventional commit](https://www.conventionalcommits.org/):
 
 | Prefix | Effect below 1.0.0 |
 | --- | --- |
@@ -351,6 +357,6 @@ The version is not written down anywhere — `hatch-vcs` derives it from the git
 
 PRs are squash-merged, so the PR title becomes the commit subject on main and is the only thing the parser reads — an individual commit inside the branch is never parsed. Nothing enforces this; a non-conventional title means `release` runs, finds no releasable change, and exits without publishing.
 
-Merging to main runs `ci`; on success, `release` tags, creates the GitHub Release, builds, and publishes to PyPI via trusted publishing (no API token). To cut a release from an unchanged main, dispatch `release` manually.
+Merging to main runs `ci`; on success, `release` tags and creates the GitHub Release, one wheel per platform (Linux glibc and musl, macOS; x86_64 and aarch64) and an sdist are built with maturin-action, and the lot is published to PyPI via trusted publishing (no API token). To cut a release from an unchanged main, dispatch `release` manually.
 
 Publishing requires a trusted publisher registered at [pypi.org/manage/account/publishing](https://pypi.org/manage/account/publishing/) — owner `MartinBernstorff`, repository `noprim`, workflow `release.yml`, no environment. A one-time manual step, since only a logged-in human can do it.
