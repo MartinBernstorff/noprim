@@ -1,6 +1,5 @@
-//! Port of `noprim_core.rules.primitive_attribute`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
-use crate::rules::rule::{generic_message, Rule};
+use crate::rules::rule::{Rule, generic_message};
 
 pub const PRIMITIVE_ATTRIBUTE: Rule = Rule {
     code: "NOPRIM003",

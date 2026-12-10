@@ -1,6 +1,10 @@
-//! `--show-completion` and `--install-completion`, as Typer implements them: the shell
-//! is detected the way `shellingham` does, from the process's ancestors.
-use std::path::PathBuf;
+use core::fmt::Write as _;
+use std::collections::BTreeMap;
+use std::env;
+use std::fs::{OpenOptions, create_dir_all, read, read_to_string, write as write_file};
+use std::io::{Error as IoError, Write as _};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, ExitStatus};
 
 const SHELL_NAMES: [&str; 15] = [
     "sh",
@@ -20,94 +24,109 @@ const SHELL_NAMES: [&str; 15] = [
     "nu",
 ];
 
+const MAX_DEPTH: u8 = 10;
+
 fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
 }
 
-/// Ancestors of this process, starting with itself, as (args) — `/proc` first, `ps`
-/// as the fallback, ten deep.
 fn process_parents() -> Option<Vec<Vec<String>>> {
+    if Path::new("/proc").is_dir() {
+        proc_parents()
+    } else {
+        ps_parents()
+    }
+}
+
+fn proc_parents() -> Option<Vec<Vec<String>>> {
     let mut chain = Vec::new();
-    let mut pid = std::process::id().to_string();
-    if std::path::Path::new("/proc").is_dir() {
-        for _ in 0..10 {
-            let Ok(cmdline) = std::fs::read(format!("/proc/{pid}/cmdline")) else {
-                break;
-            };
-            let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-                break;
-            };
-            let args: Vec<String> = cmdline
-                .split(|b| *b == 0)
-                .filter(|a| !a.is_empty())
-                .map(|a| String::from_utf8_lossy(a).into_owned())
-                .collect();
-            chain.push(args);
-            let after = stat.rsplit_once(')')?.1;
-            pid = after.split_whitespace().nth(1)?.to_string();
-        }
-        return Some(chain);
-    }
-    let output = std::process::Command::new("ps")
-        .args(["-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="])
-        .output()
-        .ok()?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    let mut mapping = std::collections::HashMap::new();
-    for line in text.split('\n') {
-        let mut parts = line.trim().splitn(3, char::is_whitespace);
-        let (Some(p), Some(pp), Some(args)) = (parts.next(), parts.next(), parts.next()) else {
-            continue;
-        };
-        let args: Vec<String> = args
-            .trim_start()
-            .split(' ')
-            .map(|a| a.trim().to_string())
-            .collect();
-        mapping.insert(p.to_string(), (pp.trim().to_string(), args));
-    }
-    for _ in 0..10 {
-        let Some((ppid, args)) = mapping.get(&pid) else {
+    let mut pid = process::id().to_string();
+    for _ in 0..MAX_DEPTH {
+        let Ok(cmdline) = read(format!("/proc/{pid}/cmdline")) else {
             break;
         };
-        chain.push(args.clone());
-        pid = ppid.clone();
+        let Ok(stat) = read_to_string(format!("/proc/{pid}/stat")) else {
+            break;
+        };
+        let args: Vec<String> = cmdline
+            .split(|byte| *byte == 0)
+            .filter(|arg| !arg.is_empty())
+            .map(|arg| String::from_utf8_lossy(arg).into_owned())
+            .collect();
+        chain.push(args);
+        let (_, after) = stat.rsplit_once(')')?;
+        after.split_whitespace().nth(1)?.clone_into(&mut pid);
     }
     Some(chain)
 }
 
-/// `shellingham.detect_shell()[0]`, or None where it raises.
-pub fn detect_shell(login_shell: Option<&str>) -> Option<String> {
-    for args in process_parents()? {
-        let Some(cmd) = args.first() else { continue };
-        if let Some(rest) = cmd.strip_prefix('-') {
-            let shell = login_shell.filter(|s| !s.is_empty()).unwrap_or(rest);
-            return Some(basename(shell));
-        }
-        let mut name = basename(cmd);
-        let mut rest = &args[1..];
-        if name == "rosetta" || name.starts_with("qemu-") {
-            let Some(next) = rest.first() else { continue };
-            name = basename(next);
-            rest = &rest[1..];
-        }
-        if SHELL_NAMES.contains(&name.as_str()) {
-            return Some(name);
-        }
-        let interpreter = name
-            .strip_prefix("python")
-            .is_some_and(|v| v.chars().all(|c| c.is_ascii_digit() || c == '.'));
-        if interpreter {
-            if let Some(arg) = rest
-                .iter()
-                .find(|a| basename(a) == "xonsh" && std::path::Path::new(a).is_file())
-            {
-                let _ = arg;
-                return Some("xonsh".into());
-            }
-        }
+fn ps_parents() -> Option<Vec<Vec<String>>> {
+    let output = Command::new("ps")
+        .args(["-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut mapping = BTreeMap::new();
+    for line in text.split('\n') {
+        let mut parts = line.trim().splitn(3, char::is_whitespace);
+        let (Some(pid), Some(parent), Some(command)) = (parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let args: Vec<String> = command
+            .trim_start()
+            .split(' ')
+            .map(|arg| arg.trim().to_owned())
+            .collect();
+        let _replaced: Option<(String, Vec<String>)> =
+            mapping.insert(pid.to_owned(), (parent.trim().to_owned(), args));
     }
-    None
+    let mut chain = Vec::new();
+    let mut pid = process::id().to_string();
+    for _ in 0..MAX_DEPTH {
+        let Some((parent, args)) = mapping.get(&pid) else {
+            break;
+        };
+        chain.push(args.clone());
+        parent.clone_into(&mut pid);
+    }
+    Some(chain)
+}
+
+fn shell_of(args: &[String], login_shell: Option<&str>) -> Option<String> {
+    let (command, mut rest) = args.split_first()?;
+    if let Some(login) = command.strip_prefix('-') {
+        let shell = login_shell
+            .filter(|shell| !shell.is_empty())
+            .unwrap_or(login);
+        return Some(basename(shell));
+    }
+    let mut name = basename(command);
+    if name == "rosetta" || name.starts_with("qemu-") {
+        let (emulated, tail) = rest.split_first()?;
+        name = basename(emulated);
+        rest = tail;
+    }
+    if SHELL_NAMES.contains(&name.as_str()) {
+        return Some(name);
+    }
+    let interpreter = name.strip_prefix("python").is_some_and(|version| {
+        version
+            .chars()
+            .all(|character| character.is_ascii_digit() || character == '.')
+    });
+    let xonsh = interpreter
+        && rest
+            .iter()
+            .any(|arg| basename(arg) == "xonsh" && Path::new(arg).is_file());
+    xonsh.then(|| "xonsh".into())
+}
+
+#[must_use]
+pub fn detect_shell(login_shell: Option<&str>) -> Option<String> {
+    process_parents()?
+        .iter()
+        .find_map(|args| shell_of(args, login_shell))
 }
 
 const BASH: &str = r#"
@@ -156,12 +175,12 @@ $scriptblock = {
 Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock $scriptblock
 "#;
 
+#[must_use]
 pub fn complete_var(prog_name: &str) -> String {
     format!("_{}_COMPLETE", prog_name.replace('-', "_").to_uppercase())
 }
 
-/// `get_completion_script`; Err is the "not supported" message.
-pub fn completion_script(prog_name: &str, shell: &str) -> Result<String, String> {
+pub fn script(prog_name: &str, shell: &str) -> Result<String, String> {
     let template = match shell {
         "bash" => BASH,
         "zsh" => ZSH,
@@ -172,94 +191,103 @@ pub fn completion_script(prog_name: &str, shell: &str) -> Result<String, String>
     let cf_name: String = prog_name
         .replace('-', "_")
         .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
         .collect();
     Ok(template
         .replace("%(complete_func)s", &format!("_{cf_name}_completion"))
         .replace("%(prog_name)s", prog_name)
         .replace("%(autocomplete_var)s", &complete_var(prog_name))
         .trim()
-        .to_string())
+        .to_owned())
 }
 
 fn home() -> PathBuf {
-    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
+    PathBuf::from(env::var_os("HOME").unwrap_or_default())
 }
 
-/// `install()`: Ok((shell, path)) or Err(stdout message) for an unsupported shell.
-pub fn install(
-    prog_name: &str,
-    shell: Option<String>,
-) -> std::io::Result<Result<(String, PathBuf), String>> {
-    let Some(shell) = shell else {
+fn write_creating_parent(path: &Path, contents: &str) -> Result<(), IoError> {
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    write_file(path, contents)
+}
+
+fn install_bash(prog_name: &str) -> Result<PathBuf, IoError> {
+    let completion_path = home()
+        .join(".bash_completions")
+        .join(format!("{prog_name}.sh"));
+    let rc_path = home().join(".bashrc");
+    let mut bashrc = read_to_string(&rc_path).unwrap_or_default();
+    let line = format!("source '{}'", completion_path.display());
+    if !bashrc.contains(&line) {
+        write!(bashrc, "\n{line}").unwrap_or_default();
+    }
+    bashrc.push('\n');
+    write_file(&rc_path, bashrc)?;
+    write_creating_parent(
+        &completion_path,
+        &script(prog_name, "bash").unwrap_or_default(),
+    )?;
+    Ok(completion_path)
+}
+
+fn install_zsh(prog_name: &str) -> Result<PathBuf, IoError> {
+    let zshrc = home().join(".zshrc");
+    let mut content = read_to_string(&zshrc).unwrap_or_default();
+    let completion_line = "fpath+=~/.zfunc; autoload -Uz compinit; compinit";
+    if !content.contains(completion_line) {
+        write!(content, "\n{completion_line}\n").unwrap_or_default();
+    }
+    if !content.contains("zstyle") {
+        content.push_str("\nzstyle ':completion:*' menu select\n");
+    }
+    write_file(&zshrc, format!("{}\n", content.trim()))?;
+    let path = home().join(format!(".zfunc/_{prog_name}"));
+    write_creating_parent(&path, &script(prog_name, "zsh").unwrap_or_default())?;
+    Ok(path)
+}
+
+fn install_fish(prog_name: &str) -> Result<PathBuf, IoError> {
+    let path = home().join(format!(".config/fish/completions/{prog_name}.fish"));
+    let contents = format!("{}\n", script(prog_name, "fish").unwrap_or_default());
+    write_creating_parent(&path, &contents)?;
+    Ok(path)
+}
+
+fn install_powershell(prog_name: &str, shell: &str) -> Result<PathBuf, IoError> {
+    let _policy: Result<ExitStatus, IoError> = Command::new(shell)
+        .args([
+            "-Command",
+            "Set-ExecutionPolicy",
+            "Unrestricted",
+            "-Scope",
+            "CurrentUser",
+        ])
+        .status();
+    let output = Command::new(shell)
+        .args(["-NoProfile", "-Command", "echo", "$profile"])
+        .output()?;
+    let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if let Some(parent) = path.parent() {
+        create_dir_all(parent)?;
+    }
+    let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+    file.write_all(format!("{}\n", script(prog_name, shell).unwrap_or_default()).as_bytes())?;
+    Ok(path)
+}
+
+pub type Installed = Result<(String, PathBuf), String>;
+
+pub fn install(prog_name: &str, shell: Option<String>) -> Result<Installed, IoError> {
+    let Some(name) = shell else {
         return Ok(Err("Shell None is not supported.".into()));
     };
-    let script = |shell: &str| completion_script(prog_name, shell).unwrap_or_default();
-    let path = match shell.as_str() {
-        "bash" => {
-            let completion_path = home()
-                .join(".bash_completions")
-                .join(format!("{prog_name}.sh"));
-            let rc_path = home().join(".bashrc");
-            let mut rc = std::fs::read_to_string(&rc_path).unwrap_or_default();
-            let line = format!("source '{}'", completion_path.display());
-            if !rc.contains(&line) {
-                rc.push_str(&format!("\n{line}"));
-            }
-            rc.push('\n');
-            std::fs::write(&rc_path, rc)?;
-            std::fs::create_dir_all(completion_path.parent().unwrap())?;
-            std::fs::write(&completion_path, script("bash"))?;
-            completion_path
-        }
-        "zsh" => {
-            let zshrc = home().join(".zshrc");
-            let mut content = std::fs::read_to_string(&zshrc).unwrap_or_default();
-            let completion_line = "fpath+=~/.zfunc; autoload -Uz compinit; compinit";
-            if !content.contains(completion_line) {
-                content.push_str(&format!("\n{completion_line}\n"));
-            }
-            if !content.contains("zstyle") {
-                content.push_str("\nzstyle ':completion:*' menu select\n");
-            }
-            std::fs::write(&zshrc, format!("{}\n", content.trim()))?;
-            let path = home().join(format!(".zfunc/_{prog_name}"));
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(&path, script("zsh"))?;
-            path
-        }
-        "fish" => {
-            let path = home().join(format!(".config/fish/completions/{prog_name}.fish"));
-            std::fs::create_dir_all(path.parent().unwrap())?;
-            std::fs::write(&path, format!("{}\n", script("fish")))?;
-            path
-        }
-        "powershell" | "pwsh" => {
-            let _ = std::process::Command::new(&shell)
-                .args([
-                    "-Command",
-                    "Set-ExecutionPolicy",
-                    "Unrestricted",
-                    "-Scope",
-                    "CurrentUser",
-                ])
-                .status();
-            let output = std::process::Command::new(&shell)
-                .args(["-NoProfile", "-Command", "echo", "$profile"])
-                .output()?;
-            let path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
-            use std::io::Write;
-            let mut file = std::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&path)?;
-            file.write_all(format!("{}\n", script(&shell)).as_bytes())?;
-            path
-        }
+    let path = match name.as_str() {
+        "bash" => install_bash(prog_name)?,
+        "zsh" => install_zsh(prog_name)?,
+        "fish" => install_fish(prog_name)?,
+        "powershell" | "pwsh" => install_powershell(prog_name, &name)?,
         other => return Ok(Err(format!("Shell {other} is not supported."))),
     };
-    Ok(Ok((shell, path)))
+    Ok(Ok((name, path)))
 }

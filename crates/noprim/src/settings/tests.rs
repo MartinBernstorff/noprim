@@ -1,17 +1,21 @@
-//! Ports of `noprim_core/test_settings.py` and `noprim_io/test_settings.py`, and the
-//! oracle corpora `oracle/generate.py` records from the Python implementation.
 use super::*;
 use crate::model::{Qualname, RuleCode};
-use serde_json::{json, Value as Json};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicUsize, Ordering};
+use serde_json::json;
+use std::env::temp_dir;
+use std::fs::{
+    Permissions, canonicalize, create_dir_all, read as read_file, read_to_string, remove_dir_all,
+    set_permissions, write as write_file,
+};
+use std::process::id as process_id;
 
 const ANY: &str = "a.py";
 
-fn doc(value: Json) -> serde_json::Map<String, Json> {
-    match value {
-        Json::Object(map) => map,
-        _ => panic!("not an object"),
-    }
+fn doc(value: Json) -> Map<String, Json> {
+    let Json::Object(map) = value else {
+        panic!("not an object");
+    };
+    map
 }
 
 fn valid(value: Json) -> Settings {
@@ -39,8 +43,6 @@ fn all_rules() -> BTreeSet<RuleCode> {
     .into()
 }
 
-// ---------------------------------------------------------------- core
-
 #[test]
 fn defaults_resolve_to_the_default_deny_list() {
     assert_eq!(
@@ -65,7 +67,7 @@ fn a_preset_is_the_base_selection_and_is_spelled_as_a_string() {
 
 #[test]
 fn a_preset_that_names_nothing_is_rejected() {
-    let _ = invalid(json!({"preset": "pedantic"}));
+    assert!(invalid(json!({"preset": "pedantic"})).contains("Input should be 'core' or 'all'"));
 }
 
 #[test]
@@ -88,22 +90,28 @@ fn ignore_subtracts_from_the_rules_that_run() {
 
 #[test]
 fn a_selector_that_names_no_rule_is_rejected() {
-    assert!(invalid(json!({"select": ["NOPRIM999"]}))
-        .contains("Value error, no rule matches: NOPRIM999"));
+    assert!(
+        invalid(json!({"select": ["NOPRIM999"]}))
+            .contains("Value error, no rule matches: NOPRIM999")
+    );
 }
 
 #[test]
 fn deny_adds_and_allow_removes() {
-    assert!(valid(json!({"deny": ["Enum"]}))
-        .resolve(ANY)
-        .denied
-        .0
-        .contains("Enum"));
-    assert!(!valid(json!({"allow": ["str"]}))
-        .resolve(ANY)
-        .denied
-        .0
-        .contains("str"));
+    assert!(
+        valid(json!({"deny": ["Enum"]}))
+            .resolve(ANY)
+            .denied
+            .0
+            .contains("Enum")
+    );
+    assert!(
+        !valid(json!({"allow": ["str"]}))
+            .resolve(ANY)
+            .denied
+            .0
+            .contains("str")
+    );
 }
 
 fn lenient_on(paths: &[&str]) -> Json {
@@ -167,15 +175,15 @@ fn an_override_can_relax_a_top_level_deny() {
     assert!(settings.resolve("domain/a.py").denied.0.contains("Enum"));
 }
 
-fn q(name: &str) -> Qualname {
+fn qualname(name: &str) -> Qualname {
     Qualname(name.into())
 }
 
 #[test]
 fn ignore_names_fills_both_surfaces() {
     let resolved = valid(json!({"ignore_names": ["value"]})).resolve(ANY);
-    assert!(resolved.ignored_parameter_names.matches(&q("value")));
-    assert!(resolved.ignored_attribute_names.matches(&q("value")));
+    assert!(resolved.ignored_parameter_names.matches(&qualname("value")));
+    assert!(resolved.ignored_attribute_names.matches(&qualname("value")));
 }
 
 #[test]
@@ -183,37 +191,45 @@ fn each_surface_keeps_its_own_names() {
     let resolved =
         valid(json!({"ignore-param-names": ["value"], "ignore-attribute-names": ["size"]}))
             .resolve(ANY);
-    assert!(resolved.ignored_parameter_names.matches(&q("value")));
-    assert!(!resolved.ignored_parameter_names.matches(&q("size")));
-    assert!(resolved.ignored_attribute_names.matches(&q("size")));
-    assert!(!resolved.ignored_attribute_names.matches(&q("value")));
+    assert!(resolved.ignored_parameter_names.matches(&qualname("value")));
+    assert!(!resolved.ignored_parameter_names.matches(&qualname("size")));
+    assert!(resolved.ignored_attribute_names.matches(&qualname("size")));
+    assert!(!resolved.ignored_attribute_names.matches(&qualname("value")));
 }
 
 #[test]
 fn an_override_ignores_names_for_the_paths_it_matches() {
     for key in ["ignore_param_names", "ignore_names"] {
         let settings = valid(json!({"per-path": [{"paths": ["django_app/**"], key: ["name"]}]}));
-        assert!(settings
-            .resolve("django_app/a.py")
-            .ignored_parameter_names
-            .matches(&q("name")));
-        assert!(!settings
-            .resolve("domain/a.py")
-            .ignored_parameter_names
-            .matches(&q("name")));
+        assert!(
+            settings
+                .resolve("django_app/a.py")
+                .ignored_parameter_names
+                .matches(&qualname("name"))
+        );
+        assert!(
+            !settings
+                .resolve("domain/a.py")
+                .ignored_parameter_names
+                .matches(&qualname("name"))
+        );
     }
 }
 
 #[test]
 fn inner_class_names_are_their_own_key() {
-    assert!(!valid(json!({"ignore_names": ["Meta"]}))
-        .resolve(ANY)
-        .ignored_inner_classes
-        .matches(&q("Meta")));
-    assert!(valid(json!({"ignore_inner_classes": ["Meta"]}))
-        .resolve(ANY)
-        .ignored_inner_classes
-        .matches(&q("Meta")));
+    assert!(
+        !valid(json!({"ignore_names": ["Meta"]}))
+            .resolve(ANY)
+            .ignored_inner_classes
+            .matches(&qualname("Meta"))
+    );
+    assert!(
+        valid(json!({"ignore_inner_classes": ["Meta"]}))
+            .resolve(ANY)
+            .ignored_inner_classes
+            .matches(&qualname("Meta"))
+    );
 }
 
 #[test]
@@ -221,14 +237,18 @@ fn an_override_ignores_inner_classes_for_the_paths_it_matches() {
     let settings = valid(
         json!({"per-path": [{"paths": ["django_app/**"], "ignore_inner_classes": ["Meta"]}]}),
     );
-    assert!(settings
-        .resolve("django_app/a.py")
-        .ignored_inner_classes
-        .matches(&q("Meta")));
-    assert!(!settings
-        .resolve("domain/a.py")
-        .ignored_inner_classes
-        .matches(&q("Meta")));
+    assert!(
+        settings
+            .resolve("django_app/a.py")
+            .ignored_inner_classes
+            .matches(&qualname("Meta"))
+    );
+    assert!(
+        !settings
+            .resolve("domain/a.py")
+            .ignored_inner_classes
+            .matches(&qualname("Meta"))
+    );
 }
 
 #[test]
@@ -237,27 +257,35 @@ fn an_override_can_re_include_a_name_the_top_level_ignored() {
         "ignore_param_names": ["value"],
         "per-path": [{"paths": ["domain/**"], "ignore_param_names": ["!value"]}],
     }));
-    assert!(!settings
-        .resolve("domain/a.py")
-        .ignored_parameter_names
-        .matches(&q("value")));
-    assert!(settings
-        .resolve("django_app/a.py")
-        .ignored_parameter_names
-        .matches(&q("value")));
+    assert!(
+        !settings
+            .resolve("domain/a.py")
+            .ignored_parameter_names
+            .matches(&qualname("value"))
+    );
+    assert!(
+        settings
+            .resolve("django_app/a.py")
+            .ignored_parameter_names
+            .matches(&qualname("value"))
+    );
 }
 
 #[test]
 fn an_override_can_ignore_a_rule_for_the_paths_it_matches() {
     let settings = valid(json!({"per-path": [{"paths": ["test_*.py"], "ignore": ["NOPRIM002"]}]}));
-    assert!(!settings
-        .resolve("test_a.py")
-        .selection
-        .contains(&code("NOPRIM002")));
-    assert!(settings
-        .resolve("a.py")
-        .selection
-        .contains(&code("NOPRIM002")));
+    assert!(
+        !settings
+            .resolve("test_a.py")
+            .selection
+            .contains(&code("NOPRIM002"))
+    );
+    assert!(
+        settings
+            .resolve("a.py")
+            .selection
+            .contains(&code("NOPRIM002"))
+    );
 }
 
 #[test]
@@ -275,10 +303,12 @@ fn an_override_may_ignore_a_rule_the_top_level_did_not_select() {
     let settings = valid(
         json!({"select": ["NOPRIM001"], "per-path": [{"paths": ["legacy/**"], "ignore": ["NOPRIM002"]}]}),
     );
-    assert!(settings
-        .resolve("legacy/a.py")
-        .selection
-        .contains(&code("NOPRIM001")));
+    assert!(
+        settings
+            .resolve("legacy/a.py")
+            .selection
+            .contains(&code("NOPRIM001"))
+    );
 }
 
 #[test]
@@ -289,16 +319,17 @@ fn per_path_complaints_name_their_patterns() {
     );
     assert!(invalid(json!({"per-path": [{"paths": ["legacy/**", "vendor/**"], "allow": ["Enum"]}]}))
         .contains("allow of a name that is not on the deny-list: Enum (per-path entry for legacy/**, vendor/**)"));
-    assert!(invalid(
-        json!({"per-path": [{"paths": ["legacy/**"], "allow": ["str"], "deny": ["str"]}]})
-    )
-    .contains("both allowed and denied: str (per-path"));
+    assert!(
+        invalid(json!({"per-path": [{"paths": ["legacy/**"], "allow": ["str"], "deny": ["str"]}]}))
+            .contains("both allowed and denied: str (per-path")
+    );
 }
 
 #[test]
 fn an_override_may_allow_a_name_the_top_level_denied() {
-    let _ =
+    let settings =
         valid(json!({"deny": ["Enum"], "per-path": [{"paths": ["legacy/**"], "allow": ["Enum"]}]}));
+    assert_eq!(settings.deny, vec!["Enum".to_owned()]);
 }
 
 #[test]
@@ -313,26 +344,35 @@ fn multi_word_keys_are_spelled_with_a_dash() {
 fn exclude_is_carried_through() {
     assert_eq!(
         valid(json!({"exclude": ["build/**"]})).exclude,
-        vec!["build/**".to_string()]
+        vec!["build/**".to_owned()]
     );
 }
 
 #[test]
 fn an_unrecognised_key_is_rejected() {
-    let _ = invalid(json!({"denied": ["str"]}));
-    let _ = invalid(json!({"per-path": [{"path": ["a/**"]}]}));
+    assert!(invalid(json!({"denied": ["str"]})).contains("Extra inputs are not permitted"));
+    assert!(
+        invalid(json!({"per-path": [{"path": ["a/**"]}]}))
+            .contains("Extra inputs are not permitted")
+    );
 }
 
 #[test]
 fn name_checks_reject_what_python_rejects() {
-    assert!(invalid(json!({"allow": ["str"], "deny": ["str"]}))
-        .contains("both allowed and denied: str"));
+    assert!(
+        invalid(json!({"allow": ["str"], "deny": ["str"]}))
+            .contains("both allowed and denied: str")
+    );
     for key in ["allow", "deny"] {
-        assert!(invalid(json!({key: [""]}))
-            .contains("allow and deny need a type name; got an empty one"));
+        assert!(
+            invalid(json!({key: [""]}))
+                .contains("allow and deny need a type name; got an empty one")
+        );
     }
-    assert!(invalid(json!({"allow": ["Enum"]}))
-        .contains("allow of a name that is not on the deny-list: Enum"));
+    assert!(
+        invalid(json!({"allow": ["Enum"]}))
+            .contains("allow of a name that is not on the deny-list: Enum")
+    );
 }
 
 #[test]
@@ -343,15 +383,17 @@ fn typer_arguments_and_root_models() {
             .resolve(ANY)
             .exempt_typer_args
     );
-    assert!(Settings::default()
-        .resolve(ANY)
-        .extend_root_models
-        .is_empty());
+    assert!(
+        Settings::default()
+            .resolve(ANY)
+            .extend_root_models
+            .is_empty()
+    );
     assert_eq!(
         valid(json!({"extend-root-models": ["FrozenRootModel"]}))
             .resolve(ANY)
             .extend_root_models,
-        vec!["FrozenRootModel".to_string()]
+        vec!["FrozenRootModel".to_owned()]
     );
 }
 
@@ -400,41 +442,38 @@ fn fields_follow_declaration_order() {
     assert_eq!(fields[13].0, "per_path");
 }
 
-// ---------------------------------------------------------------- io
-
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir(PathBuf);
 
 impl TempDir {
-    fn new() -> TempDir {
+    fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let path = std::env::temp_dir().join(format!("noprim-settings-{}-{n}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&path);
-        std::fs::create_dir_all(&path).unwrap();
-        TempDir(std::fs::canonicalize(&path).unwrap())
+        let path = temp_dir().join(format!("noprim-settings-{}-{n}", process_id()));
+        remove_dir_all(&path).unwrap_or_default();
+        create_dir_all(&path).unwrap();
+        Self(canonicalize(&path).unwrap())
     }
 
-    fn repo(self) -> TempDir {
-        std::fs::create_dir(self.0.join(".git")).unwrap();
+    fn repo(self) -> Self {
+        create_dir_all(self.0.join(".git")).unwrap();
         self
     }
 
-    fn write(&self, relative: &str, body: &str) -> &TempDir {
-        std::fs::write(self.0.join(relative), body).unwrap();
-        self
+    fn write(&self, relative: &str, body: &str) {
+        write_file(self.0.join(relative), body).unwrap();
     }
 
     fn under(&self, part: &str) -> PathBuf {
         let nested = self.0.join(part);
-        std::fs::create_dir_all(&nested).unwrap();
+        create_dir_all(&nested).unwrap();
         nested
     }
 }
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        remove_dir_all(&self.0).unwrap_or_default();
     }
 }
 
@@ -482,7 +521,7 @@ fn the_nearest_config_wins() {
     let root = TempDir::new().repo();
     root.write("noprim.toml", DENY_ENUM);
     let nested = root.under("app");
-    std::fs::write(nested.join("noprim.toml"), "deny = [\"Flag\"]\n").unwrap();
+    write_file(nested.join("noprim.toml"), "deny = [\"Flag\"]\n").unwrap();
     let names = denied(&nested);
     assert!(names.contains("Flag") && !names.contains("Enum"));
 }
@@ -492,15 +531,15 @@ fn a_pyproject_without_the_table_does_not_stop_the_walk() {
     let root = TempDir::new().repo();
     root.write("noprim.toml", DENY_ENUM);
     let nested = root.under("app");
-    std::fs::write(nested.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
+    write_file(nested.join("pyproject.toml"), "[project]\nname = \"app\"\n").unwrap();
     assert!(denied(&nested).contains("Enum"));
 }
 
 #[test]
 fn noprim_toml_wins_over_a_sibling_pyproject() {
     let root = TempDir::new().repo();
-    root.write("noprim.toml", DENY_ENUM)
-        .write("pyproject.toml", "[tool.noprim]\ndeny = [\"Flag\"]\n");
+    root.write("noprim.toml", DENY_ENUM);
+    root.write("pyproject.toml", "[tool.noprim]\ndeny = [\"Flag\"]\n");
     let names = denied(&root.0);
     assert!(names.contains("Enum") && !names.contains("Flag"));
 }
@@ -510,7 +549,7 @@ fn the_walk_stops_at_the_repo_root() {
     let root = TempDir::new();
     root.write("noprim.toml", DENY_ENUM);
     let inner = root.under("vendored");
-    std::fs::create_dir(inner.join(".git")).unwrap();
+    create_dir_all(inner.join(".git")).unwrap();
     assert!(!denied(&inner).contains("Enum"));
 }
 
@@ -534,12 +573,13 @@ fn globs_are_anchored_at_the_directory_holding_the_config() {
     assert_eq!(loaded.anchor.as_deref(), Some(root.0.as_path()));
     let file = SourceFile(nested.join("a.py"));
     assert!(!loaded.for_file(&file).denied.0.contains("str"));
-    assert!(loaded
-        .for_file(&SourceFile(root.0.join("a.py")))
-        .denied
-        .0
-        .contains("str"));
-    // A file outside the anchor matches no override.
+    assert!(
+        loaded
+            .for_file(&SourceFile(root.0.join("a.py")))
+            .denied
+            .0
+            .contains("str")
+    );
     assert_eq!(
         loaded.relative(&SourceFile(PathBuf::from("/elsewhere/legacy/a.py"))),
         ""
@@ -554,7 +594,7 @@ fn an_override_matches_the_same_file_named_two_ways() {
         "[[per-path]]\npaths = [\"test_infra/**\"]\nallow = [\"str\"]\n",
     );
     let area = root.under("test_infra");
-    std::fs::write(area.join("a.py"), "").unwrap();
+    write_file(area.join("a.py"), "").unwrap();
     let loaded = load_settings(&root.0).unwrap();
     let dotted = SourceFile(area.join("../test_infra/./a.py"));
     assert_eq!(loaded.relative(&dotted), "test_infra/a.py");
@@ -563,8 +603,8 @@ fn an_override_matches_the_same_file_named_two_ways() {
 #[test]
 fn a_broken_sibling_pyproject_is_not_read() {
     let root = TempDir::new().repo();
-    root.write("noprim.toml", DENY_ENUM)
-        .write("pyproject.toml", "deny = [\n");
+    root.write("noprim.toml", DENY_ENUM);
+    root.write("pyproject.toml", "deny = [\n");
     assert!(denied(&root.0).contains("Enum"));
 }
 
@@ -580,13 +620,13 @@ fn a_broken_pyproject_is_reported() {
 
 #[test]
 fn an_unreadable_config_is_an_os_error() {
+    use std::os::unix::fs::PermissionsExt as _;
     let root = TempDir::new().repo();
     root.write("pyproject.toml", "[tool.noprim]\n");
     let file = root.0.join("pyproject.toml");
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    if std::fs::read(&file).is_ok() {
-        return; // Running as root: permissions are not enforced.
+    set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
+    if read_file(&file).is_ok() {
+        return;
     }
     assert_eq!(
         load_settings(&root.0).unwrap_err().0,
@@ -594,20 +634,16 @@ fn an_unreadable_config_is_an_os_error() {
     );
 }
 
-// ---------------------------------------------------------------- oracle corpora
-
 fn corpus(name: &str) -> Vec<Json> {
-    let text = match name {
-        "gitignore" => include_str!("oracle/gitignore.json"),
-        "toml" => include_str!("oracle/toml.json"),
-        "files" => include_str!("oracle/files.json"),
-        "overrides" => include_str!("oracle/overrides.json"),
-        _ => unreachable!(),
+    let path = format!(
+        "{}/src/settings/oracle/{name}.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let text = read_to_string(path).unwrap();
+    let Json::Array(items) = serde_json::from_str(&text).unwrap() else {
+        panic!("corpus is a list");
     };
-    match serde_json::from_str(text).unwrap() {
-        Json::Array(items) => items,
-        _ => panic!("corpus is a list"),
-    }
+    items
 }
 
 fn dump_json(settings: &Settings) -> Json {
@@ -622,7 +658,7 @@ fn report(name: &str, failures: &[String], total: usize) {
             failures.len(),
             shown
                 .iter()
-                .map(|s| s.as_str())
+                .map(|failure| failure.as_str())
                 .collect::<Vec<_>>()
                 .join("\n\n")
         );
@@ -639,9 +675,9 @@ fn gitignore_matches_pathspec() {
             .as_array()
             .unwrap()
             .iter()
-            .map(|l| l.as_str().unwrap().to_string())
+            .map(|line| line.as_str().unwrap().to_owned())
             .collect();
-        let spec = crate::gitignore::PathSpec::try_from_lines(&lines);
+        let spec = PathSpec::try_from_lines(&lines);
         if case.get("error").is_some() {
             checked += 1;
             if spec.is_ok() {
@@ -649,8 +685,8 @@ fn gitignore_matches_pathspec() {
             }
             continue;
         }
-        let spec = match spec {
-            Ok(spec) => spec,
+        let matcher = match spec {
+            Ok(matcher) => matcher,
             Err(error) => {
                 failures.push(format!("{lines:?}: unexpected {error:?}"));
                 continue;
@@ -660,7 +696,7 @@ fn gitignore_matches_pathspec() {
             checked += 1;
             let path = pair[0].as_str().unwrap();
             let expected = pair[1].as_bool().unwrap();
-            if spec.match_file(path) != expected {
+            if matcher.match_file(path) != expected {
                 failures.push(format!("{lines:?} on {path:?}: expected {expected}"));
             }
         }
@@ -682,29 +718,30 @@ fn toml_and_validation_match_python() {
             }
             continue;
         }
-        let parsed = match parsed {
-            Ok(parsed) => parsed,
+        let value = match parsed {
+            Ok(value) => value,
             Err(error) => {
                 failures.push(format!("{text:?}\n  unexpected {error}"));
                 continue;
             }
         };
-        if parsed.repr() != case["repr"].as_str().unwrap() {
+        if value.repr() != case["repr"].as_str().unwrap() {
             failures.push(format!(
                 "{text:?}\n  repr {}\n  got  {}",
                 case["repr"],
-                parsed.repr()
+                value.repr()
             ));
             continue;
         }
-        match (Settings::validate_py(&parsed), case.get("error")) {
+        match (Settings::validate_py(&value), case.get("error")) {
             (Err(actual), Some(expected)) if expected.as_str() == Some(actual.0.as_str()) => {}
             (Ok(settings), None) if dump_json(&settings) == case["dump"] => {}
             (actual, _) => failures.push(format!(
                 "{text:?}\n  expected {}\n  got {}",
-                case.get("error")
-                    .map(|e| e.as_str().unwrap().to_string())
-                    .unwrap_or_else(|| case["dump"].to_string()),
+                case.get("error").map_or_else(
+                    || case["dump"].to_string(),
+                    |error| error.as_str().unwrap().to_owned()
+                ),
                 match actual {
                     Ok(settings) => dump_json(&settings).to_string(),
                     Err(error) => error.0,
@@ -726,7 +763,7 @@ fn loading_files_matches_python() {
         root.write(name, text);
         let actual = load_settings(&root.0);
         let root_text = root.0.display().to_string();
-        let ok = match (&actual, case.get("error"), case.get("crash")) {
+        let matched = match (&actual, case.get("error"), case.get("crash")) {
             (Err(_), _, Some(_)) => true,
             (Err(error), Some(expected), None) => {
                 error.0.replace(&root_text, "<ROOT>") == expected.as_str().unwrap()
@@ -737,7 +774,7 @@ fn loading_files_matches_python() {
             }
             _ => false,
         };
-        if !ok {
+        if !matched {
             failures.push(format!(
                 "{name} {text:?}\n  expected {case}\n  got {actual:?}"
             ));
@@ -755,12 +792,12 @@ fn overrides_match_python() {
         let base = Settings::validate_py(&toml::loads(base_text).unwrap()).unwrap();
         let overrides = doc(case["overrides"].clone());
         let actual = base.overridden(&overrides);
-        let ok = match (&actual, case.get("error")) {
+        let matched = match (&actual, case.get("error")) {
             (Err(error), Some(expected)) => expected.as_str() == Some(error.0.as_str()),
             (Ok(settings), None) => dump_json(settings) == case["dump"],
             _ => false,
         };
-        if !ok {
+        if !matched {
             failures.push(format!(
                 "{base_text:?} | {overrides:?}\n  expected {case}\n  got {actual:?}"
             ));

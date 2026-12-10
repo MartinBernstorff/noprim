@@ -1,13 +1,10 @@
-//! Value objects shared across modules. Mirrors the Python value objects in
-//! `noprim_core.{site,violation,config,suppression,baseline,rules.code}` and
-//! `noprim_io.{check,paths}`. Owned by the integrator: change only by agreement.
-
+use core::cmp::Ordering;
+use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-// ---------------------------------------------------------------- site / violation
+use crate::gitignore::PathSpec;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Filename(pub String);
@@ -16,16 +13,18 @@ pub struct Filename(pub String);
 pub struct Qualname(pub String);
 
 impl Qualname {
-    pub fn child(&self, name: &Qualname) -> Qualname {
+    #[must_use]
+    pub fn child(&self, name: &Self) -> Self {
         if self.0.is_empty() {
             name.clone()
         } else {
-            Qualname(format!("{}.{}", self.0, name.0))
+            Self(format!("{}.{}", self.0, name.0))
         }
     }
 
-    pub fn leaf(&self) -> Qualname {
-        Qualname(self.0.rsplit('.').next().unwrap_or("").to_string())
+    #[must_use]
+    pub fn leaf(&self) -> Self {
+        Self(self.0.rsplit('.').next().unwrap_or("").to_owned())
     }
 }
 
@@ -33,15 +32,16 @@ impl Qualname {
 pub struct ClassChain(pub Vec<Qualname>);
 
 impl ClassChain {
-    pub fn child(&self, name: &Qualname) -> ClassChain {
+    #[must_use]
+    pub fn child(&self, name: &Qualname) -> Self {
         let mut chain = self.0.clone();
         chain.push(name.clone());
-        ClassChain(chain)
+        Self(chain)
     }
 
-    /// The outermost class is the one the module declares; every class below it is inner.
-    pub fn inner(&self) -> ClassChain {
-        ClassChain(self.0.iter().skip(1).cloned().collect())
+    #[must_use]
+    pub fn inner(&self) -> Self {
+        Self(self.0.iter().skip(1).cloned().collect())
     }
 }
 
@@ -54,11 +54,12 @@ pub enum Owner {
 }
 
 impl Owner {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Owner::Author => "author",
-            Owner::Pytest => "pytest",
-            Owner::Typer => "typer",
+            Self::Author => "author",
+            Self::Pytest => "pytest",
+            Self::Typer => "typer",
         }
     }
 }
@@ -71,51 +72,48 @@ pub enum Surface {
 }
 
 impl Surface {
-    /// The StrEnum value, as written into baselines and JSON.
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Surface::Parameter => "parameter",
-            Surface::Return => "return",
-            Surface::Attribute => "attribute",
+            Self::Parameter => "parameter",
+            Self::Return => "return",
+            Self::Attribute => "attribute",
         }
     }
 
-    pub fn parse(value: &str) -> Option<Surface> {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "parameter" => Some(Surface::Parameter),
-            "return" => Some(Surface::Return),
-            "attribute" => Some(Surface::Attribute),
+            "parameter" => Some(Self::Parameter),
+            "return" => Some(Self::Return),
+            "attribute" => Some(Self::Attribute),
             _ => None,
         }
     }
 }
 
 impl fmt::Display for Surface {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
-/// `ast.unparse` text of an annotation. Part of the baseline key, so it must match
-/// CPython's `ast.unparse` byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct AnnotationText(pub String);
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SymbolName(pub String);
 
-/// The type names an annotation mentions (see `annotations::names_in`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypeNames(pub BTreeSet<String>);
 
 impl TypeNames {
+    #[must_use]
     pub fn are_only(&self, name: &str) -> bool {
         self.0.len() == 1 && self.0.contains(name)
     }
 }
 
-/// 1-based line, 1-based column (CPython `col_offset + 1`, where `col_offset` is the
-/// UTF-8 byte offset within the line).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Site {
     pub line: u32,
@@ -143,13 +141,11 @@ pub struct Violation {
     pub owner: Owner,
 }
 
-// ---------------------------------------------------------------- selection / config
-
-/// A prefix, as in ruff: "NOPRIM" names every rule, "NOPRIM001" one of them.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selector(pub String);
 
 impl Selector {
+    #[must_use]
     pub fn matches(&self, code: &RuleCode) -> bool {
         code.0.starts_with(&self.0)
     }
@@ -159,6 +155,7 @@ impl Selector {
 pub struct Selection(pub BTreeSet<RuleCode>);
 
 impl Selection {
+    #[must_use]
     pub fn contains(&self, code: &RuleCode) -> bool {
         self.0.contains(code)
     }
@@ -171,10 +168,11 @@ pub enum Preset {
 }
 
 impl Preset {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            Preset::Core => "core",
-            Preset::All => "all",
+            Self::Core => "core",
+            Self::All => "all",
         }
     }
 }
@@ -183,11 +181,13 @@ impl Preset {
 pub struct NameSet(pub BTreeSet<String>);
 
 impl NameSet {
+    #[must_use]
     pub fn matches(&self, names: &TypeNames) -> bool {
         names.0.iter().any(|name| self.0.contains(name))
     }
 }
 
+#[must_use]
 pub fn default_denied_types() -> NameSet {
     NameSet(
         [
@@ -219,20 +219,20 @@ pub fn default_denied_types() -> NameSet {
     )
 }
 
+#[must_use]
 pub fn default_top_types() -> NameSet {
     NameSet(["Any", "object"].into_iter().map(String::from).collect())
 }
 
-/// Gitignore-syntax globs over qualnames. Compiled once, on first use.
 #[derive(Debug, Default)]
 pub struct NamePatterns {
-    pub patterns: Vec<String>,
-    compiled: OnceLock<crate::gitignore::PathSpec>,
+    patterns: Vec<String>,
+    compiled: OnceLock<PathSpec>,
 }
 
 impl Clone for NamePatterns {
     fn clone(&self) -> Self {
-        NamePatterns::new(self.patterns.clone())
+        Self::new(self.patterns.clone())
     }
 }
 
@@ -245,30 +245,39 @@ impl PartialEq for NamePatterns {
 impl Eq for NamePatterns {}
 
 impl NamePatterns {
-    pub fn new(patterns: Vec<String>) -> Self {
-        NamePatterns {
+    #[must_use]
+    pub const fn new(patterns: Vec<String>) -> Self {
+        Self {
             patterns,
             compiled: OnceLock::new(),
         }
     }
 
-    fn spec(&self) -> &crate::gitignore::PathSpec {
+    fn spec(&self) -> &PathSpec {
         self.compiled
-            .get_or_init(|| crate::gitignore::PathSpec::from_lines(&self.patterns))
+            .get_or_init(|| PathSpec::from_lines(&self.patterns))
     }
 
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.patterns.is_empty()
+    }
+
+    #[must_use]
     pub fn matches(&self, name: &Qualname) -> bool {
         self.spec().match_file(&name.0)
     }
 
+    #[must_use]
     pub fn matches_any(&self, names: &ClassChain) -> bool {
         names.0.iter().any(|name| self.matches(name))
     }
 
-    pub fn joined(&self, other: &NamePatterns) -> NamePatterns {
+    #[must_use]
+    pub fn joined(&self, other: &Self) -> Self {
         let mut patterns = self.patterns.clone();
         patterns.extend(other.patterns.iter().cloned());
-        NamePatterns::new(patterns)
+        Self::new(patterns)
     }
 }
 
@@ -285,8 +294,9 @@ pub struct CheckConfig {
 }
 
 impl CheckConfig {
+    #[must_use]
     pub fn new(selection: Selection) -> Self {
-        CheckConfig {
+        Self {
             selection,
             denied: default_denied_types(),
             top_types: default_top_types(),
@@ -298,8 +308,6 @@ impl CheckConfig {
         }
     }
 }
-
-// ---------------------------------------------------------------- suppression
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SuppressionReason {
@@ -313,21 +321,22 @@ pub enum SuppressionReason {
 }
 
 impl SuppressionReason {
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            SuppressionReason::Comment => "comment",
-            SuppressionReason::FileComment => "file-comment",
-            SuppressionReason::IgnoredName => "ignored-name",
-            SuppressionReason::InnerClass => "inner-class",
-            SuppressionReason::Pytest => "pytest",
-            SuppressionReason::Typer => "typer",
-            SuppressionReason::Baseline => "baseline",
+            Self::Comment => "comment",
+            Self::FileComment => "file-comment",
+            Self::IgnoredName => "ignored-name",
+            Self::InnerClass => "inner-class",
+            Self::Pytest => "pytest",
+            Self::Typer => "typer",
+            Self::Baseline => "baseline",
         }
     }
 
-    /// Framework ownership is structural; it is not counted with what the author wrote.
-    pub fn requested(self) -> bool {
-        !matches!(self, SuppressionReason::Pytest | SuppressionReason::Typer)
+    #[must_use]
+    pub const fn requested(self) -> bool {
+        !matches!(self, Self::Pytest | Self::Typer)
     }
 }
 
@@ -343,10 +352,6 @@ pub struct SuppressionOutcome {
     pub suppressed: Vec<SuppressedViolation>,
 }
 
-// ---------------------------------------------------------------- check report (io)
-
-/// A path as the user spelled it, normalised the way `pathlib.Path` normalises
-/// (see `paths::pure_path`). `Display` must equal Python's `str(path)`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SourceFile(pub PathBuf);
 
@@ -355,7 +360,6 @@ pub struct FileError {
     pub filename: Filename,
     pub line: u32,
     pub column: u32,
-    /// Already prefixed: "syntax error: ..." or "decode error: ...".
     pub message: String,
 }
 
@@ -367,10 +371,6 @@ pub struct CheckReport {
     pub suppressed: Vec<SuppressedViolation>,
 }
 
-// ---------------------------------------------------------------- baseline (core)
-
-/// Ordered like Python's `BaselineKey.__lt__`: filename, qualname, surface,
-/// annotation, code. Keep the field order: the derived `Ord` depends on it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BaselineKey {
     pub filename: Filename,
@@ -380,18 +380,17 @@ pub struct BaselineKey {
     pub code: RuleCode,
 }
 
-/// A surface ordered by its string value, as Python's `str(surface)` comparison does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SurfaceKey(pub Surface);
 
 impl PartialOrd for SurfaceKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
     }
 }
 
 impl Ord for SurfaceKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    fn cmp(&self, other: &Self) -> Ordering {
         self.0.as_str().cmp(other.0.as_str())
     }
 }
@@ -408,11 +407,9 @@ pub struct KeyedViolation {
 pub struct BaselineOutcome {
     pub reported: Vec<Violation>,
     pub suppressed: Vec<SuppressedViolation>,
-    /// Sorted.
     pub stale: Vec<BaselineKey>,
     pub regenerated: Baseline,
     pub touched: BTreeSet<Filename>,
 }
 
-/// Unused placeholder so `BTreeMap` stays imported for modules that extend this file.
 pub type ByFile = BTreeMap<Filename, Baseline>;

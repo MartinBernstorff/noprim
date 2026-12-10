@@ -1,22 +1,24 @@
-//! OWNER: agent C. Port of `noprim_core.settings` and `noprim_io.settings`, including
-//! pydantic's validation-error text and tomllib's decode-error text.
-mod printable;
+pub mod printable;
 pub mod pyrepr;
 pub mod toml;
-mod validate;
+pub mod validate;
 
 use crate::gitignore::PathSpec;
 use crate::model::{
-    default_denied_types, default_top_types, CheckConfig, NamePatterns, NameSet, Preset, Selector,
-    SourceFile,
+    CheckConfig, NamePatterns, NameSet, Preset, Selection, Selector, SourceFile,
+    default_denied_types, default_top_types,
 };
-use crate::paths::{ancestry, relative_to, repo_root, resolve};
-use pyrepr::{str_repr, PyValue};
+use crate::paths::{ancestry, pure_path, relative_to, repo_root, resolve};
+use crate::rules;
+use pyrepr::{PyValue, str_repr};
+use serde_json::{Map, Number, Value as Json};
 use std::collections::BTreeSet;
+use std::fs::read as read_bytes;
+use std::io::Error as IoError;
 use std::path::{Path, PathBuf};
-use validate::{LineError, Value};
+use std::string::FromUtf8Error;
+use validate::{Key, LineError, Value};
 
-/// One `[[per-path]]` entry (`PathOverride`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathOverride {
     pub ignore_names: Vec<String>,
@@ -29,7 +31,6 @@ pub struct PathOverride {
     pub paths: Vec<String>,
 }
 
-/// Validated settings (`noprim_core.settings.Settings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub ignore_names: Vec<String>,
@@ -41,7 +42,6 @@ pub struct Settings {
     pub ignore: Vec<Selector>,
     pub exclude: Vec<String>,
     pub preset: Preset,
-    /// None, not empty: unset means the preset's rules.
     pub select: Option<Vec<Selector>>,
     pub extend_select: Vec<Selector>,
     pub exempt_typer_args: bool,
@@ -51,7 +51,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings {
+        Self {
             ignore_names: Vec::new(),
             ignore_param_names: Vec::new(),
             ignore_attribute_names: Vec::new(),
@@ -70,115 +70,104 @@ impl Default for Settings {
     }
 }
 
-/// `str(error)` of whatever `_settings` in main.py catches (OSError, TOMLDecodeError,
-/// ValidationError), byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SettingsError(pub String);
-
-const DESCRIPTIONS: [(&str, &str); 15] = [
-    (
-        "ignore_names",
-        "Skip parameters and attributes matching these globs.",
-    ),
-    (
-        "ignore_param_names",
-        "Skip parameters matching these globs.",
-    ),
-    (
-        "ignore_attribute_names",
-        "Skip attributes matching these globs.",
-    ),
-    (
-        "ignore_inner_classes",
-        "Skip the body of a nested class matching these globs.",
-    ),
-    ("allow", "Remove these types from the deny-list."),
-    ("deny", "Add these types to the deny-list."),
-    ("ignore", "Drop these rule codes from the run."),
-    (
-        "exclude",
-        "Globs to skip while walking, anchored at the config.",
-    ),
-    (
-        "preset",
-        "The rule set select, extend-select and ignore work on.",
-    ),
-    (
-        "select",
-        "Run these rule codes instead of the preset's. Prefixes count.",
-    ),
-    (
-        "extend_select",
-        "Run these rule codes as well as the selected ones.",
-    ),
-    (
-        "exempt_typer_args",
-        "Skip bool parameters of a Typer command or callback.",
-    ),
-    (
-        "extend_root_models",
-        "Skip the body of a class subclassing these, as for RootModel.",
-    ),
-    (
-        "per_path",
-        "Overrides applied on top of the keys above, by path.",
-    ),
-    // PathOverride's own field.
-    ("paths", "Globs the entry applies to. Gitignore syntax."),
-];
+pub struct Error(pub String);
 
 fn strings(value: Value) -> Vec<String> {
-    match value {
-        Value::Strings(items) => items,
-        _ => Vec::new(),
+    if let Value::Strings(items) = value {
+        items
+    } else {
+        Vec::new()
     }
 }
 
-fn override_from(values: Vec<(&'static str, Value)>) -> PathOverride {
+fn override_from(values: Vec<(Key, Value)>) -> PathOverride {
     let mut entry = PathOverride::default();
-    for (name, value) in values {
-        match name {
-            "ignore_names" => entry.ignore_names = strings(value),
-            "ignore_param_names" => entry.ignore_param_names = strings(value),
-            "ignore_attribute_names" => entry.ignore_attribute_names = strings(value),
-            "ignore_inner_classes" => entry.ignore_inner_classes = strings(value),
-            "allow" => entry.allow = strings(value),
-            "deny" => entry.deny = strings(value),
-            "ignore" => entry.ignore = validate::selectors(&strings(value)),
-            "paths" => entry.paths = strings(value),
-            other => unreachable!("no PathOverride field {other}"),
+    for (key, value) in values {
+        match key {
+            Key::IgnoreNames => entry.ignore_names = strings(value),
+            Key::IgnoreParamNames => entry.ignore_param_names = strings(value),
+            Key::IgnoreAttributeNames => entry.ignore_attribute_names = strings(value),
+            Key::IgnoreInnerClasses => entry.ignore_inner_classes = strings(value),
+            Key::Allow => entry.allow = strings(value),
+            Key::Deny => entry.deny = strings(value),
+            Key::Ignore => entry.ignore = validate::selectors(&strings(value)),
+            Key::Paths => entry.paths = strings(value),
+            Key::Exclude
+            | Key::Preset
+            | Key::Select
+            | Key::ExtendSelect
+            | Key::ExemptTyperArgs
+            | Key::ExtendRootModels
+            | Key::PerPath => {}
         }
     }
     entry
 }
 
-fn json_to_py(value: &serde_json::Value) -> PyValue {
+fn apply(settings: &mut Settings, key: Key, value: Value) {
+    match key {
+        Key::IgnoreNames => settings.ignore_names = strings(value),
+        Key::IgnoreParamNames => settings.ignore_param_names = strings(value),
+        Key::IgnoreAttributeNames => settings.ignore_attribute_names = strings(value),
+        Key::IgnoreInnerClasses => settings.ignore_inner_classes = strings(value),
+        Key::Allow => settings.allow = strings(value),
+        Key::Deny => settings.deny = strings(value),
+        Key::Ignore => settings.ignore = validate::selectors(&strings(value)),
+        Key::Exclude => settings.exclude = strings(value),
+        Key::Preset => {
+            if let Value::Preset(preset) = value {
+                settings.preset = preset;
+            }
+        }
+        Key::Select => {
+            if let Value::OptionalStrings(select) = value {
+                settings.select = select.map(|names| validate::selectors(&names));
+            }
+        }
+        Key::ExtendSelect => settings.extend_select = validate::selectors(&strings(value)),
+        Key::ExemptTyperArgs => {
+            if let Value::Bool(verdict) = value {
+                settings.exempt_typer_args = verdict;
+            }
+        }
+        Key::ExtendRootModels => settings.extend_root_models = strings(value),
+        Key::PerPath => {
+            if let Value::Overrides(entries) = value {
+                settings.per_path = entries.into_iter().map(override_from).collect();
+            }
+        }
+        Key::Paths => {}
+    }
+}
+
+fn json_to_py(value: &Json) -> PyValue {
     match value {
-        serde_json::Value::Null => PyValue::None,
-        serde_json::Value::Bool(verdict) => PyValue::Bool(*verdict),
-        serde_json::Value::Number(number) => {
+        Json::Null => PyValue::None,
+        Json::Bool(verdict) => PyValue::Bool(*verdict),
+        Json::Number(number) => {
             if number.is_i64() || number.is_u64() {
                 PyValue::Int(number.to_string())
             } else {
                 PyValue::Float(number.as_f64().unwrap_or(f64::NAN))
             }
         }
-        serde_json::Value::String(text) => PyValue::Str(text.clone()),
-        serde_json::Value::Array(items) => PyValue::List(items.iter().map(json_to_py).collect()),
-        serde_json::Value::Object(map) => PyValue::Dict(
+        Json::String(text) => PyValue::Str(text.clone()),
+        Json::Array(items) => PyValue::List(items.iter().map(json_to_py).collect()),
+        Json::Object(map) => PyValue::Dict(
             map.iter()
-                .map(|(k, v)| (k.clone(), json_to_py(v)))
+                .map(|(key, item)| (key.clone(), json_to_py(item)))
                 .collect(),
         ),
     }
 }
 
 fn py_strings(items: &[String], tuple: bool) -> PyValue {
-    let items = items.iter().cloned().map(PyValue::Str).collect();
+    let values = items.iter().cloned().map(PyValue::Str).collect();
     if tuple {
-        PyValue::Tuple(items)
+        PyValue::Tuple(values)
     } else {
-        PyValue::List(items)
+        PyValue::List(values)
     }
 }
 
@@ -189,43 +178,50 @@ fn selector_names(selectors: &[Selector]) -> Vec<String> {
         .collect()
 }
 
-fn py_to_json(value: &PyValue) -> serde_json::Value {
+fn py_to_json(value: &PyValue) -> Json {
     match value {
-        PyValue::None => serde_json::Value::Null,
-        PyValue::Bool(verdict) => serde_json::Value::Bool(*verdict),
-        PyValue::Str(text) => serde_json::Value::String(text.clone()),
-        PyValue::Preset(preset) => serde_json::Value::String(preset.as_str().to_string()),
+        PyValue::None => Json::Null,
+        PyValue::Bool(verdict) => Json::Bool(*verdict),
+        PyValue::Str(text) => Json::String(text.clone()),
+        PyValue::Preset(preset) => Json::String(preset.as_str().to_owned()),
         PyValue::List(items) | PyValue::Tuple(items) => {
-            serde_json::Value::Array(items.iter().map(py_to_json).collect())
+            Json::Array(items.iter().map(py_to_json).collect())
         }
-        PyValue::Dict(entries) => serde_json::Value::Object(
-            entries
-                .iter()
-                .map(|(k, v)| (k.clone(), py_to_json(v)))
-                .collect(),
-        ),
-        other => unreachable!("a dump holds no {}", other.type_name()),
+        PyValue::Dict(entries) => Json::Object(entries_to_json(entries)),
+        PyValue::Int(digits) => digits
+            .parse::<Number>()
+            .map_or_else(|_| Json::String(digits.clone()), Json::Number),
+        PyValue::Float(number) => Number::from_f64(*number).map_or(Json::Null, Json::Number),
+        PyValue::Date { .. } | PyValue::DateTime { .. } | PyValue::Time { .. } => {
+            Json::String(value.repr())
+        }
     }
+}
+
+fn entries_to_json(entries: &[(String, PyValue)]) -> Map<String, Json> {
+    entries
+        .iter()
+        .map(|(key, item)| (key.clone(), py_to_json(item)))
+        .collect()
 }
 
 fn names_message(prefix: &str, names: &[String]) -> String {
     format!("{prefix}{}", names.join(", "))
 }
 
-/// `_validated`: the checks on one allow/deny pair, against the deny-list they adjust.
 fn validated_names(
     allow: &[String],
     deny: &[String],
     denied: &BTreeSet<String>,
 ) -> Result<(), String> {
-    if allow.iter().chain(deny).any(|name| name.is_empty()) {
+    if allow.iter().chain(deny).any(String::is_empty) {
         return Err("allow and deny need a type name; got an empty one".into());
     }
     let allowed: BTreeSet<&String> = allow.iter().collect();
     let denied_here: BTreeSet<&String> = deny.iter().collect();
     let conflicting: Vec<String> = allowed
         .intersection(&denied_here)
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
     if !conflicting.is_empty() {
         return Err(names_message("both allowed and denied: ", &conflicting));
@@ -234,7 +230,7 @@ fn validated_names(
     let governed: Vec<String> = allowed
         .iter()
         .filter(|name| top.contains(**name))
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
     if !governed.is_empty() {
         return Err(format!(
@@ -245,7 +241,7 @@ fn validated_names(
     let unknown: Vec<String> = allowed
         .iter()
         .filter(|name| !denied.contains(**name))
-        .map(|s| s.to_string())
+        .map(ToString::to_string)
         .collect();
     if !unknown.is_empty() {
         return Err(names_message(
@@ -271,7 +267,7 @@ fn joined(first: &[String], second: &[String]) -> Vec<String> {
 }
 
 impl PathOverride {
-    /// `PathOverride.matches`: an empty path lies outside the anchored tree.
+    #[must_use]
     pub fn matches(&self, path: &str) -> bool {
         if path.is_empty() {
             return false;
@@ -280,98 +276,71 @@ impl PathOverride {
     }
 
     fn dump_py(&self, python: bool) -> PyValue {
+        let strings = |items: &[String]| py_strings(items, python);
         PyValue::Dict(vec![
-            (
-                "ignore_names".into(),
-                py_strings(&self.ignore_names, python),
-            ),
+            ("ignore_names".into(), strings(&self.ignore_names)),
             (
                 "ignore_param_names".into(),
-                py_strings(&self.ignore_param_names, python),
+                strings(&self.ignore_param_names),
             ),
             (
                 "ignore_attribute_names".into(),
-                py_strings(&self.ignore_attribute_names, python),
+                strings(&self.ignore_attribute_names),
             ),
             (
                 "ignore_inner_classes".into(),
-                py_strings(&self.ignore_inner_classes, python),
+                strings(&self.ignore_inner_classes),
             ),
-            ("allow".into(), py_strings(&self.allow, python)),
-            ("deny".into(), py_strings(&self.deny, python)),
-            (
-                "ignore".into(),
-                py_strings(&selector_names(&self.ignore), python),
-            ),
-            ("paths".into(), py_strings(&self.paths, python)),
+            ("allow".into(), strings(&self.allow)),
+            ("deny".into(), strings(&self.deny)),
+            ("ignore".into(), strings(&selector_names(&self.ignore))),
+            ("paths".into(), strings(&self.paths)),
         ])
     }
 }
 
 impl Settings {
-    /// `Settings.model_validate(document)`: keys may be aliases (`extend-select`) or
-    /// field names (`extend_select`), as `populate_by_name=True` allows.
-    pub fn validate(
-        document: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Settings, SettingsError> {
+    pub fn validate(document: &Map<String, Json>) -> Result<Self, Error> {
         let input = PyValue::Dict(
             document
                 .iter()
-                .map(|(k, v)| (k.clone(), json_to_py(v)))
+                .map(|(key, item)| (key.clone(), json_to_py(item)))
                 .collect(),
         );
-        Settings::validate_py(&input)
+        Self::validate_py(&input)
     }
 
-    /// `Settings.model_validate` over a Python value; the input must be a dict.
-    pub fn validate_py(input: &PyValue) -> Result<Settings, SettingsError> {
+    pub fn validate_py(input: &PyValue) -> Result<Self, Error> {
         let mut errors = Vec::new();
-        let values = validate::model(validate::settings_fields(), input, &[], &mut errors);
+        let values = if let PyValue::Dict(entries) = input {
+            validate::model(
+                validate::settings_fields(),
+                input,
+                entries,
+                &[],
+                &mut errors,
+            )
+        } else {
+            errors.push(LineError {
+                loc: Vec::new(),
+                msg: "Input should be a valid dictionary or instance of Settings".into(),
+                kind: "model_type",
+                input: input.clone(),
+            });
+            Vec::new()
+        };
         if !errors.is_empty() {
-            return Err(SettingsError(validate::render("Settings", &errors)));
+            return Err(Error(validate::render("Settings", &errors)));
         }
-        let mut settings = Settings::default();
-        for (name, value) in values {
-            if matches!(value, Value::Default) {
-                continue;
-            }
-            match name {
-                "ignore_names" => settings.ignore_names = strings(value),
-                "ignore_param_names" => settings.ignore_param_names = strings(value),
-                "ignore_attribute_names" => settings.ignore_attribute_names = strings(value),
-                "ignore_inner_classes" => settings.ignore_inner_classes = strings(value),
-                "allow" => settings.allow = strings(value),
-                "deny" => settings.deny = strings(value),
-                "ignore" => settings.ignore = validate::selectors(&strings(value)),
-                "exclude" => settings.exclude = strings(value),
-                "preset" => {
-                    if let Value::Preset(preset) = value {
-                        settings.preset = preset;
-                    }
-                }
-                "select" => {
-                    if let Value::OptionalStrings(select) = value {
-                        settings.select = select.map(|names| validate::selectors(&names));
-                    }
-                }
-                "extend_select" => settings.extend_select = validate::selectors(&strings(value)),
-                "exempt_typer_args" => {
-                    if let Value::Bool(verdict) = value {
-                        settings.exempt_typer_args = verdict;
-                    }
-                }
-                "extend_root_models" => settings.extend_root_models = strings(value),
-                "per_path" => {
-                    if let Value::Overrides(entries) = value {
-                        settings.per_path = entries.into_iter().map(override_from).collect();
-                    }
-                }
-                other => unreachable!("no Settings field {other}"),
+        let mut settings = Self::default();
+        for (key, value) in values {
+            if !matches!(value, Value::Default) {
+                apply(&mut settings, key, value);
             }
         }
         match settings.coherence() {
             Ok(()) => Ok(settings),
-            Err(message) => Err(SettingsError(validate::render(
+            Err(message) => Err(Error(validate::render(
                 "Settings",
                 &[LineError {
                     loc: Vec::new(),
@@ -383,14 +352,13 @@ impl Settings {
         }
     }
 
-    /// `_names_are_coherent`, the after-validator.
     fn coherence(&self) -> Result<(), String> {
-        self.selection(&[])?;
+        let _selection: Selection = self.selection(&[])?;
         validated_names(&self.allow, &self.deny, &default_denied_types().0)?;
         let top_level = self.top_level();
         for entry in &self.per_path {
             validated_names(&entry.allow, &entry.deny, &top_level)
-                .and_then(|()| crate::rules::validate_selectors(&entry.ignore))
+                .and_then(|()| rules::validate_selectors(&entry.ignore))
                 .map_err(|cause| {
                     format!("{cause} (per-path entry for {})", entry.paths.join(", "))
                 })?;
@@ -398,9 +366,9 @@ impl Settings {
         Ok(())
     }
 
-    fn selection(&self, extra_ignores: &[Selector]) -> Result<crate::model::Selection, String> {
+    fn selection(&self, extra_ignores: &[Selector]) -> Result<Selection, String> {
         let ignore: Vec<Selector> = self.ignore.iter().chain(extra_ignores).cloned().collect();
-        crate::rules::selection(
+        rules::selection(
             self.preset,
             self.select.as_deref(),
             &self.extend_select,
@@ -412,60 +380,50 @@ impl Settings {
         adjusted(&default_denied_types().0, &self.allow, &self.deny)
     }
 
-    /// `Settings.model_dump()`: keyed by field name, in declaration order.
-    pub fn dump(&self) -> serde_json::Map<String, serde_json::Value> {
-        match py_to_json(&self.dump_py(false)) {
-            serde_json::Value::Object(map) => map,
-            _ => unreachable!("a dump is a dict"),
-        }
+    #[must_use]
+    pub fn dump(&self) -> Map<String, Json> {
+        entries_to_json(&self.dump_entries(false))
     }
 
-    /// `model_dump()` as Python holds it (`python = true`: tuples and a `Preset`
-    /// member), or JSON-shaped (lists and a string).
-    fn dump_py(&self, python: bool) -> PyValue {
+    fn dump_entries(&self, python: bool) -> Vec<(String, PyValue)> {
+        let strings = |items: &[String]| py_strings(items, python);
         let preset = if python {
             PyValue::Preset(self.preset)
         } else {
-            PyValue::Str(self.preset.as_str().to_string())
+            PyValue::Str(self.preset.as_str().to_owned())
         };
-        let select = match &self.select {
-            None => PyValue::None,
-            Some(select) => py_strings(&selector_names(select), python),
-        };
+        let select = self
+            .select
+            .as_ref()
+            .map_or(PyValue::None, |select| strings(&selector_names(select)));
         let per_path: Vec<PyValue> = self
             .per_path
             .iter()
             .map(|entry| entry.dump_py(python))
             .collect();
-        PyValue::Dict(vec![
-            (
-                "ignore_names".into(),
-                py_strings(&self.ignore_names, python),
-            ),
+        vec![
+            ("ignore_names".into(), strings(&self.ignore_names)),
             (
                 "ignore_param_names".into(),
-                py_strings(&self.ignore_param_names, python),
+                strings(&self.ignore_param_names),
             ),
             (
                 "ignore_attribute_names".into(),
-                py_strings(&self.ignore_attribute_names, python),
+                strings(&self.ignore_attribute_names),
             ),
             (
                 "ignore_inner_classes".into(),
-                py_strings(&self.ignore_inner_classes, python),
+                strings(&self.ignore_inner_classes),
             ),
-            ("allow".into(), py_strings(&self.allow, python)),
-            ("deny".into(), py_strings(&self.deny, python)),
-            (
-                "ignore".into(),
-                py_strings(&selector_names(&self.ignore), python),
-            ),
-            ("exclude".into(), py_strings(&self.exclude, python)),
+            ("allow".into(), strings(&self.allow)),
+            ("deny".into(), strings(&self.deny)),
+            ("ignore".into(), strings(&selector_names(&self.ignore))),
+            ("exclude".into(), strings(&self.exclude)),
             ("preset".into(), preset),
             ("select".into(), select),
             (
                 "extend_select".into(),
-                py_strings(&selector_names(&self.extend_select), python),
+                strings(&selector_names(&self.extend_select)),
             ),
             (
                 "exempt_typer_args".into(),
@@ -473,7 +431,7 @@ impl Settings {
             ),
             (
                 "extend_root_models".into(),
-                py_strings(&self.extend_root_models, python),
+                strings(&self.extend_root_models),
             ),
             (
                 "per_path".into(),
@@ -483,67 +441,52 @@ impl Settings {
                     PyValue::List(per_path)
                 },
             ),
-        ])
+        ]
     }
 
-    /// main.py's `_overridden`: `Settings.model_validate(settings.model_dump() |
-    /// overrides)`, with the overrides as Typer hands them over (lists of str, a bool,
-    /// a `Preset` member for "preset"). Prefer this over `dump()` + `validate()`: an
-    /// error quotes the merged dict, and only this reproduces Python's repr of it
-    /// (tuples, `<Preset.ALL: 'all'>`).
-    pub fn overridden(
-        &self,
-        overrides: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<Settings, SettingsError> {
+    pub fn overridden(&self, overrides: &Map<String, Json>) -> Result<Self, Error> {
         if overrides.is_empty() {
             return Ok(self.clone());
         }
-        let PyValue::Dict(mut entries) = self.dump_py(true) else {
-            unreachable!("a dump is a dict");
-        };
+        let mut entries = self.dump_entries(true);
         for (key, value) in overrides {
-            let value = match (key.as_str(), value) {
-                ("preset", serde_json::Value::String(text)) if text == "core" => {
-                    PyValue::Preset(Preset::Core)
-                }
-                ("preset", serde_json::Value::String(text)) if text == "all" => {
-                    PyValue::Preset(Preset::All)
-                }
+            let py_value = match (key.as_str(), value) {
+                ("preset", Json::String(text)) if text == "core" => PyValue::Preset(Preset::Core),
+                ("preset", Json::String(text)) if text == "all" => PyValue::Preset(Preset::All),
                 (_, other) => json_to_py(other),
             };
             match entries.iter_mut().find(|(existing, _)| existing == key) {
-                Some(slot) => slot.1 = value,
-                None => entries.push((key.clone(), value)),
+                Some(slot) => slot.1 = py_value,
+                None => entries.push((key.clone(), py_value)),
             }
         }
-        Settings::validate_py(&PyValue::Dict(entries))
+        Self::validate_py(&PyValue::Dict(entries))
     }
 
-    /// Field names in declaration order, with their description and whether repeatable
-    /// (what `_help` in main.py computes).
+    #[must_use]
     pub fn fields() -> Vec<(&'static str, &'static str, bool)> {
         validate::settings_fields()
             .map(|field| {
                 let repeatable =
                     !matches!(field.kind, validate::Kind::Preset | validate::Kind::Bool);
-                (
-                    field.name,
-                    Settings::description(field.name).expect("every key is described"),
-                    repeatable,
-                )
+                (field.name, field.description, repeatable)
             })
             .collect()
     }
 
-    /// `description(Settings, name)` (and `PathOverride`'s `paths`).
+    #[must_use]
     pub fn description(name: &str) -> Option<&'static str> {
-        DESCRIPTIONS
-            .iter()
-            .find(|(field, _)| *field == name)
-            .map(|(_, text)| *text)
+        validate::settings_fields()
+            .chain(validate::OVERRIDE_KEYS.iter())
+            .find(|field| field.name == name)
+            .map(|field| field.description)
     }
 
-    /// `Settings.resolve(RelativePath(path))`.
+    #[must_use]
+    #[expect(
+        clippy::expect_used,
+        reason = "validation rejects every selector that could fail the selection"
+    )]
     pub fn resolve(&self, path: &str) -> CheckConfig {
         let matching: Vec<&PathOverride> = self
             .per_path
@@ -562,52 +505,61 @@ impl Settings {
             .expect("validated selectors select");
         let denied = adjusted(
             &self.top_level(),
-            &gather(|e| e.allow.clone()),
-            &gather(|e| e.deny.clone()),
+            &gather(|entry| entry.allow.clone()),
+            &gather(|entry| entry.deny.clone()),
         );
         let mut config = CheckConfig::new(selection);
         config.denied = NameSet(denied);
         config.ignored_parameter_names = NamePatterns::new(joined(
             &joined(&self.ignore_names, &self.ignore_param_names),
-            &gather(|e| joined(&e.ignore_names, &e.ignore_param_names)),
+            &gather(|entry| joined(&entry.ignore_names, &entry.ignore_param_names)),
         ));
         config.ignored_attribute_names = NamePatterns::new(joined(
             &joined(&self.ignore_names, &self.ignore_attribute_names),
-            &gather(|e| joined(&e.ignore_names, &e.ignore_attribute_names)),
+            &gather(|entry| joined(&entry.ignore_names, &entry.ignore_attribute_names)),
         ));
         config.ignored_inner_classes = NamePatterns::new(joined(
             &self.ignore_inner_classes,
-            &gather(|e| e.ignore_inner_classes.clone()),
+            &gather(|entry| entry.ignore_inner_classes.clone()),
         ));
         config.exempt_typer_args = self.exempt_typer_args;
-        config.extend_root_models = self.extend_root_models.clone();
+        config
+            .extend_root_models
+            .clone_from(&self.extend_root_models);
         config
     }
 }
 
 #[derive(Clone, Debug)]
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "callers across the crate name it; mirrors Python's `LoadedSettings`"
+)]
 pub struct LoadedSettings {
     pub settings: Settings,
     pub anchor: Option<PathBuf>,
 }
 
 impl LoadedSettings {
-    pub fn empty() -> LoadedSettings {
-        LoadedSettings {
+    #[must_use]
+    pub fn empty() -> Self {
+        Self {
             settings: Settings::default(),
             anchor: None,
         }
     }
 
+    #[must_use]
     pub fn excludes(&self) -> Vec<String> {
         self.settings.exclude.clone()
     }
 
+    #[must_use]
     pub fn for_file(&self, file: &SourceFile) -> CheckConfig {
         self.settings.resolve(&self.relative(file))
     }
 
-    /// `_relative`: posix path from the anchor, both resolved; "" outside it.
+    #[must_use]
     pub fn relative(&self, file: &SourceFile) -> String {
         let Some(anchor) = &self.anchor else {
             return String::new();
@@ -616,45 +568,42 @@ impl LoadedSettings {
     }
 }
 
-/// `[Errno N] strerror: 'path'`, as Python words an OSError carrying a filename.
-fn os_error(error: &std::io::Error, path: &Path) -> SettingsError {
+fn os_error(error: &IoError, path: &Path) -> Error {
     let shown = error.to_string();
-    let strerror = match shown.rfind(" (os error ") {
-        Some(index) => shown[..index].to_string(),
-        None => shown.clone(),
-    };
-    let code = error.raw_os_error().unwrap_or(0);
-    SettingsError(format!(
+    let strerror = shown
+        .rsplit_once(" (os error ")
+        .map_or_else(|| shown.clone(), |(head, _)| head.to_owned());
+    let code = error.raw_os_error().unwrap_or(0_i32);
+    Error(format!(
         "[Errno {code}] {strerror}: {}",
         str_repr(&path.to_string_lossy())
     ))
 }
 
-/// `bytes.decode()`'s UnicodeDecodeError text. Python does not catch it (a traceback),
-/// so this is a best effort at saying the same thing.
-fn decoded(bytes: Vec<u8>) -> Result<String, SettingsError> {
-    String::from_utf8(bytes).map_err(|error| {
-        let utf8 = error.utf8_error();
-        let position = utf8.valid_up_to();
-        let byte = error.as_bytes()[position];
-        let reason = match utf8.error_len() {
-            None => "unexpected end of data",
-            Some(_) if (0x80..0xc2).contains(&byte) || byte >= 0xf5 => "invalid start byte",
-            Some(_) => "invalid continuation byte",
-        };
-        SettingsError(format!(
-            "'utf-8' codec can't decode byte 0x{byte:02x} in position {position}: {reason}"
-        ))
-    })
+fn decoded(bytes: Vec<u8>) -> Result<String, Error> {
+    String::from_utf8(bytes).map_err(|error| decode_error(&error))
 }
 
-fn read(path: &Path) -> Result<String, SettingsError> {
-    let bytes = std::fs::read(path).map_err(|error| os_error(&error, path))?;
+fn decode_error(error: &FromUtf8Error) -> Error {
+    let utf8 = error.utf8_error();
+    let position = utf8.valid_up_to();
+    let byte = error.as_bytes().get(position).copied().unwrap_or_default();
+    let reason = match utf8.error_len() {
+        None => "unexpected end of data",
+        Some(_) if (0x80..0xc2).contains(&byte) || byte >= 0xf5 => "invalid start byte",
+        Some(_) => "invalid continuation byte",
+    };
+    Error(format!(
+        "'utf-8' codec can't decode byte 0x{byte:02x} in position {position}: {reason}"
+    ))
+}
+
+fn read(path: &Path) -> Result<String, Error> {
+    let bytes = read_bytes(path).map_err(|error| os_error(&error, path))?;
     decoded(bytes)
 }
 
-/// `Path.read_text()`: universal newlines turn "\r\n" and a lone "\r" into "\n".
-fn read_text(path: &Path) -> Result<String, SettingsError> {
+fn read_text(path: &Path) -> Result<String, Error> {
     Ok(read(path)?.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
@@ -662,29 +611,30 @@ fn is_standalone(file: &Path) -> bool {
     file.file_name().is_some_and(|name| name == "noprim.toml")
 }
 
-fn get<'a>(value: &'a PyValue, key: &str) -> Option<&'a PyValue> {
-    match value {
-        PyValue::Dict(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-        _ => None,
-    }
+fn get<'value>(value: &'value PyValue, key: &str) -> Option<&'value PyValue> {
+    let PyValue::Dict(entries) = value else {
+        return None;
+    };
+    entries
+        .iter()
+        .find(|(name, _)| name == key)
+        .map(|(_, item)| item)
 }
 
-/// `_is_config`; reads a pyproject.toml to see whether it declares `[tool.noprim]`.
-fn is_config(file: &Path) -> Result<bool, SettingsError> {
+fn is_config(file: &Path) -> Result<bool, Error> {
     if !file.is_file() {
         return Ok(false);
     }
     if is_standalone(file) {
         return Ok(true);
     }
-    let document = toml::loads(&read_text(file)?).map_err(SettingsError)?;
+    let document = toml::loads(&read_text(file)?).map_err(Error)?;
     Ok(
         matches!(get(&document, "tool"), Some(tools @ PyValue::Dict(_)) if get(tools, "noprim").is_some()),
     )
 }
 
-/// `_config_in`: lazily, so a pyproject.toml beside a noprim.toml is never read.
-fn config_in(directory: &Path) -> Result<Option<PathBuf>, SettingsError> {
+fn config_in(directory: &Path) -> Result<Option<PathBuf>, Error> {
     for name in ["noprim.toml", "pyproject.toml"] {
         let file = directory.join(name);
         if is_config(&file)? {
@@ -694,44 +644,43 @@ fn config_in(directory: &Path) -> Result<Option<PathBuf>, SettingsError> {
     Ok(None)
 }
 
-/// `_document`: what pydantic-settings' TOML sources hand to `model_validate`.
-fn document(file: &Path) -> Result<PyValue, SettingsError> {
+fn document(file: &Path) -> Result<PyValue, Error> {
     if is_standalone(file) {
-        return toml::loads(&read(file)?).map_err(SettingsError);
+        return toml::loads(&read(file)?).map_err(Error);
     }
     let resolved = resolve(file);
-    let parsed = toml::loads(&read(&resolved)?).map_err(SettingsError)?;
+    let parsed = toml::loads(&read(&resolved)?).map_err(Error)?;
     let empty = PyValue::Dict(Vec::new());
     let tools = get(&parsed, "tool").unwrap_or(&empty);
     let table = get(tools, "noprim")
         .cloned()
         .unwrap_or(PyValue::Dict(Vec::new()));
-    match table {
-        PyValue::Dict(_) => Ok(table),
-        // pydantic-settings calls `.keys()` on it: an AttributeError Python does not
-        // catch.
-        other => Err(SettingsError(format!(
+    if matches!(table, PyValue::Dict(_)) {
+        Ok(table)
+    } else {
+        Err(Error(format!(
             "'{}' object has no attribute 'keys'",
-            other.type_name()
-        ))),
+            table.type_name()
+        )))
     }
 }
 
-/// `_searched`: up to and including the repo root, or only `start` outside a repo.
 fn searched(start: &Path) -> Vec<PathBuf> {
     let Some(root) = repo_root(start) else {
-        return vec![crate::paths::pure_path(start)];
+        return vec![pure_path(start)];
     };
-    let lineage = ancestry(start);
-    let end = lineage
-        .iter()
-        .position(|ancestor| *ancestor == root)
-        .expect("root is an ancestor");
-    lineage[..=end].to_vec()
+    let mut lineage = ancestry(start);
+    if let Some(end) = lineage.iter().position(|ancestor| *ancestor == root) {
+        lineage.truncate(end.strict_add(1));
+    }
+    lineage
 }
 
-/// `load_settings(ExistingDirectory(start))`.
-pub fn load_settings(start: &Path) -> Result<LoadedSettings, SettingsError> {
+#[expect(
+    clippy::module_name_repetitions,
+    reason = "mirrors Python's `load_settings`, which callers across the crate name"
+)]
+pub fn load_settings(start: &Path) -> Result<LoadedSettings, Error> {
     for directory in searched(start) {
         if let Some(file) = config_in(&directory)? {
             let settings = Settings::validate_py(&document(&file)?)?;

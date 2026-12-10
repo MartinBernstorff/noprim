@@ -1,4 +1,3 @@
-//! Rust port of noprim. Each module mirrors a Python module; see the header of each.
 pub mod annotations;
 pub mod baseline;
 pub mod check;

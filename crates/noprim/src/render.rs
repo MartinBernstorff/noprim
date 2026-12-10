@@ -1,13 +1,9 @@
-//! OWNER: agent E. Port of `noprim_cli.render`.
-//!
-//! `render(outcome, elapsed, options)` turns a run into a [`Rendered`] — stdout lines,
-//! stderr lines and an exit code — and nothing else prints. Wording, pluralisation,
-//! sort order and exit codes all live here.
-use crate::baseline::{BaselineLayout, BaselineWrite};
+use crate::baseline::{Layout, Written};
 use crate::model::{BaselineOutcome, CheckReport, FileError, Violation};
+use crate::rules::message as rule_message;
+use indexmap::IndexMap;
 use serde_json::{Map, Value};
 
-/// Seconds, as `perf_counter` differences are.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Duration(pub f64);
 
@@ -18,12 +14,13 @@ pub enum OutputFormat {
 }
 
 impl OutputFormat {
-    pub const ALL: [OutputFormat; 2] = [OutputFormat::Text, OutputFormat::Json];
+    pub const ALL: [Self; 2] = [Self::Text, Self::Json];
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            OutputFormat::Text => "text",
-            OutputFormat::Json => "json",
+            Self::Text => "text",
+            Self::Json => "json",
         }
     }
 }
@@ -37,27 +34,21 @@ pub enum GroupAxis {
 }
 
 impl GroupAxis {
-    /// Declaration order, which is also the order of keys in a JSON group.
-    pub const ALL: [GroupAxis; 4] = [
-        GroupAxis::Rule,
-        GroupAxis::Type,
-        GroupAxis::Name,
-        GroupAxis::Path,
-    ];
+    pub const ALL: [Self; 4] = [Self::Rule, Self::Type, Self::Name, Self::Path];
 
-    pub fn as_str(self) -> &'static str {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            GroupAxis::Rule => "rule",
-            GroupAxis::Type => "type",
-            GroupAxis::Name => "name",
-            GroupAxis::Path => "path",
+            Self::Rule => "rule",
+            Self::Type => "type",
+            Self::Name => "name",
+            Self::Path => "path",
         }
     }
 
-    pub fn parse(value: &str) -> Option<GroupAxis> {
-        GroupAxis::ALL
-            .into_iter()
-            .find(|axis| axis.as_str() == value)
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|axis| axis.as_str() == value)
     }
 }
 
@@ -65,22 +56,23 @@ impl GroupAxis {
 pub struct GroupAxes(pub Vec<GroupAxis>);
 
 impl GroupAxes {
-    pub fn default_axes() -> GroupAxes {
-        GroupAxes(vec![GroupAxis::Rule])
+    #[must_use]
+    pub fn default_axes() -> Self {
+        Self(vec![GroupAxis::Rule])
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenderOptions {
+pub struct Options {
     pub quiet: bool,
     pub output_format: OutputFormat,
     pub statistics: bool,
     pub group_by: GroupAxes,
 }
 
-impl Default for RenderOptions {
+impl Default for Options {
     fn default() -> Self {
-        RenderOptions {
+        Self {
             quiet: false,
             output_format: OutputFormat::Text,
             statistics: false,
@@ -91,9 +83,8 @@ impl Default for RenderOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WrittenBaseline {
-    /// `str(path)` of the baseline path, as Python prints it.
     pub path: String,
-    pub layout: BaselineLayout,
+    pub layout: Layout,
     pub written: usize,
     pub files: usize,
     pub deleted: usize,
@@ -113,13 +104,16 @@ pub struct Rendered {
     pub exit_code: i32,
 }
 
-/// Python's `round()` on a float: ties go to even.
-fn round_half_even(value: f64) -> i64 {
-    value.round_ties_even() as i64
-}
-
+#[must_use]
+#[expect(
+    clippy::float_arithmetic,
+    clippy::as_conversions,
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "Python's float arithmetic and round(), which the printed duration must match bit for bit"
+)]
 pub fn pretty_duration(duration: Duration) -> String {
-    let milliseconds = round_half_even(duration.0 * 1000.0);
+    let milliseconds = (duration.0 * 1000.0).round_ties_even() as i64;
     let seconds = milliseconds.div_euclid(1000);
     let remainder = milliseconds.rem_euclid(1000);
     if seconds == 0 {
@@ -128,10 +122,7 @@ pub fn pretty_duration(duration: Duration) -> String {
     format!("{}s", format_fixed_2(milliseconds as f64 / 1000.0))
 }
 
-/// `f"{value:.2f}"`: rounds the exact binary value half-to-even, as CPython does.
 fn format_fixed_2(value: f64) -> String {
-    // Rust's `{:.2}` rounds the exact decimal expansion of the f64, ties to even,
-    // which is CPython's behaviour too.
     format!("{value:.2}")
 }
 
@@ -144,10 +135,10 @@ fn found(report: &CheckReport) -> String {
     let suppressed = report
         .suppressed
         .iter()
-        .filter(|s| s.reason.requested())
+        .filter(|entry| entry.reason.requested())
         .count();
     let mut clauses = vec![if report.violations.is_empty() {
-        "no violations".to_string()
+        "no violations".to_owned()
     } else {
         format!("found {}", plural(report.violations.len(), "violation"))
     }];
@@ -160,89 +151,95 @@ fn found(report: &CheckReport) -> String {
     clauses.join(", ")
 }
 
-struct Diagnostic<'a> {
-    filename: &'a str,
+struct Diagnostic {
+    filename: String,
     line: u32,
     column: u32,
     text: String,
 }
 
-impl Diagnostic<'_> {
-    fn rendered(&self) -> String {
-        format!(
-            "{}:{}:{}: {}",
-            self.filename, self.line, self.column, self.text
-        )
-    }
+fn rendered(diagnostic: &Diagnostic) -> String {
+    format!(
+        "{}:{}:{}: {}",
+        diagnostic.filename, diagnostic.line, diagnostic.column, diagnostic.text
+    )
 }
 
-fn error_diagnostic(error: &FileError) -> Diagnostic<'_> {
+fn error_diagnostic(error: &FileError) -> Diagnostic {
     Diagnostic {
-        filename: &error.filename.0,
+        filename: error.filename.0.clone(),
         line: error.line,
         column: error.column,
         text: error.message.clone(),
     }
 }
 
-type Message<'m> = &'m dyn Fn(&Violation) -> String;
+type Message = dyn Fn(&Violation) -> String;
 
-fn diagnostics(report: &CheckReport, message: Message) -> Vec<String> {
+fn diagnostics(report: &CheckReport, message: &Message) -> Vec<String> {
     let mut located: Vec<Diagnostic> = report
         .violations
         .iter()
-        .map(|v| Diagnostic {
-            filename: &v.filename.0,
-            line: v.line,
-            column: v.column,
-            text: format!("{} {}", v.code.0, message(v)),
+        .map(|violation| Diagnostic {
+            filename: violation.filename.0.clone(),
+            line: violation.line,
+            column: violation.column,
+            text: format!("{} {}", violation.code.0, message(violation)),
         })
         .chain(report.errors.iter().map(error_diagnostic))
         .collect();
-    // Stable, like `sorted`.
-    located.sort_by(|a, b| (a.filename, a.line, a.column).cmp(&(b.filename, b.line, b.column)));
-    located.iter().map(Diagnostic::rendered).collect()
+    located.sort_by(|left, right| {
+        (&left.filename, left.line, left.column).cmp(&(&right.filename, right.line, right.column))
+    });
+    located.iter().map(rendered).collect()
+}
+
+fn object<const N: usize>(pairs: [(&str, Value); N]) -> Value {
+    let mut map = Map::new();
+    for (key, value) in pairs {
+        let _replaced = map.insert(key.to_owned(), value);
+    }
+    Value::Object(map)
 }
 
 fn json_error(error: &FileError) -> Value {
-    let mut object = Map::new();
-    object.insert("path".into(), Value::from(error.filename.0.clone()));
-    object.insert("line".into(), Value::from(error.line));
-    object.insert("column".into(), Value::from(error.column));
-    object.insert("message".into(), Value::from(error.message.clone()));
-    Value::Object(object)
+    object([
+        ("path", Value::from(error.filename.0.clone())),
+        ("line", Value::from(error.line)),
+        ("column", Value::from(error.column)),
+        ("message", Value::from(error.message.clone())),
+    ])
 }
 
 fn json_errors(report: &CheckReport) -> Value {
     Value::Array(report.errors.iter().map(json_error).collect())
 }
 
-fn json_report(report: &CheckReport) -> Value {
-    let violations = report
-        .violations
-        .iter()
-        .map(|v| {
-            let mut object = Map::new();
-            object.insert("path".into(), Value::from(v.filename.0.clone()));
-            object.insert("line".into(), Value::from(v.line));
-            object.insert("column".into(), Value::from(v.column));
-            object.insert("code".into(), Value::from(v.code.0.clone()));
-            object.insert("surface".into(), Value::from(v.surface.as_str()));
-            object.insert("name".into(), Value::from(v.qualname.leaf().0));
-            object.insert("qualname".into(), Value::from(v.qualname.0.clone()));
-            object.insert("annotation".into(), Value::from(v.annotation.0.clone()));
-            Value::Object(object)
-        })
-        .collect();
-    let mut object = Map::new();
-    object.insert("violations".into(), Value::Array(violations));
-    object.insert("errors".into(), json_errors(report));
-    Value::Object(object)
+fn json_violation(violation: &Violation) -> Value {
+    object([
+        ("path", Value::from(violation.filename.0.clone())),
+        ("line", Value::from(violation.line)),
+        ("column", Value::from(violation.column)),
+        ("code", Value::from(violation.code.0.clone())),
+        ("surface", Value::from(violation.surface.as_str())),
+        ("name", Value::from(violation.qualname.leaf().0)),
+        ("qualname", Value::from(violation.qualname.0.clone())),
+        ("annotation", Value::from(violation.annotation.0.clone())),
+    ])
 }
 
-/// `model_dump_json(indent=2)`: pydantic-core and serde_json format identically.
+fn json_report(report: &CheckReport) -> Value {
+    object([
+        (
+            "violations",
+            Value::Array(report.violations.iter().map(json_violation).collect()),
+        ),
+        ("errors", json_errors(report)),
+    ])
+}
+
 fn document(payload: &Value) -> Vec<String> {
-    vec![serde_json::to_string_pretty(payload).expect("JSON values always serialise")]
+    vec![format!("{payload:#}")]
 }
 
 struct Group {
@@ -260,7 +257,7 @@ fn axis_value(violation: &Violation, axis: GroupAxis) -> String {
 }
 
 fn groups(report: &CheckReport, axes: &GroupAxes) -> Vec<Group> {
-    let mut grouped: indexmap::IndexMap<String, Group> = indexmap::IndexMap::new();
+    let mut grouped: IndexMap<String, Group> = IndexMap::new();
     for violation in &report.violations {
         let values: Vec<String> = axes
             .0
@@ -268,20 +265,23 @@ fn groups(report: &CheckReport, axes: &GroupAxes) -> Vec<Group> {
             .map(|axis| axis_value(violation, *axis))
             .collect();
         let key = values.join("\x00");
-        grouped
-            .entry(key)
-            .or_insert(Group { values, count: 0 })
-            .count += 1;
+        let group = grouped.entry(key).or_insert(Group { values, count: 0 });
+        group.count = group.count.strict_add(1);
     }
     let mut groups: Vec<Group> = grouped.into_values().collect();
-    groups.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.values.cmp(&b.values)));
+    groups.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.values.cmp(&right.values))
+    });
     groups
 }
 
 fn statistics_lines(groups: &[Group]) -> Vec<String> {
     let width = groups
         .iter()
-        .map(|g| g.count.to_string().len())
+        .map(|group| group.count.to_string().len())
         .max()
         .unwrap_or(0);
     groups
@@ -295,18 +295,19 @@ fn statistics_lines(groups: &[Group]) -> Vec<String> {
 }
 
 fn json_group(group: &Group, axes: &GroupAxes) -> Value {
-    let mut object = Map::new();
-    object.insert("count".into(), Value::from(group.count));
-    // Keys come out in JsonGroup's declaration order, whatever order the axes are in.
+    let mut map = Map::new();
+    let _replaced = map.insert("count".into(), Value::from(group.count));
     for axis in GroupAxis::ALL {
-        if let Some(index) = axes.0.iter().position(|a| *a == axis) {
-            object.insert(
-                axis.as_str().into(),
-                Value::from(group.values[index].clone()),
-            );
+        let value = axes
+            .0
+            .iter()
+            .position(|given| *given == axis)
+            .and_then(|index| group.values.get(index));
+        if let Some(text) = value {
+            let _absent = map.insert(axis.as_str().into(), Value::from(text.clone()));
         }
     }
-    Value::Object(object)
+    Value::Object(map)
 }
 
 fn stale_error(count: usize) -> String {
@@ -329,7 +330,7 @@ fn summary_line(report: &CheckReport, elapsed: Duration, summary: &str) -> Strin
 
 fn wrote(written: &WrittenBaseline) -> String {
     let violations = plural(written.written, "violation");
-    if written.layout == BaselineLayout::Single {
+    if written.layout == Layout::Single {
         return format!("wrote {violations} to {}", written.path);
     }
     let pruned = if written.deleted > 0 {
@@ -345,13 +346,13 @@ fn wrote(written: &WrittenBaseline) -> String {
 }
 
 fn summary(outcome: &RunOutcome) -> String {
-    match &outcome.written {
-        None => found(&outcome.report),
-        Some(written) => wrote(written),
-    }
+    outcome
+        .written
+        .as_ref()
+        .map_or_else(|| found(&outcome.report), wrote)
 }
 
-fn notices(outcome: &RunOutcome, elapsed: Duration, options: &RenderOptions) -> Vec<String> {
+fn notices(outcome: &RunOutcome, elapsed: Duration, options: &Options) -> Vec<String> {
     if options.quiet {
         return Vec::new();
     }
@@ -363,33 +364,32 @@ fn notices(outcome: &RunOutcome, elapsed: Duration, options: &RenderOptions) -> 
     lines
 }
 
-fn statistics(report: &CheckReport, options: &RenderOptions) -> Vec<String> {
+fn statistics(report: &CheckReport, options: &Options) -> Vec<String> {
     let groups = groups(report, &options.group_by);
     if options.output_format == OutputFormat::Json {
-        let mut object = Map::new();
-        object.insert(
-            "statistics".into(),
-            Value::Array(
-                groups
-                    .iter()
-                    .map(|g| json_group(g, &options.group_by))
-                    .collect(),
+        return document(&object([
+            (
+                "statistics",
+                Value::Array(
+                    groups
+                        .iter()
+                        .map(|group| json_group(group, &options.group_by))
+                        .collect(),
+                ),
             ),
-        );
-        object.insert("errors".into(), json_errors(report));
-        return document(&Value::Object(object));
+            ("errors", json_errors(report)),
+        ]));
     }
-    // A count cannot express a file that would not parse, so those keep their line.
     let mut lines: Vec<String> = report
         .errors
         .iter()
-        .map(|e| error_diagnostic(e).rendered())
+        .map(|error| rendered(&error_diagnostic(error)))
         .collect();
     lines.extend(statistics_lines(&groups));
     lines
 }
 
-fn body(report: &CheckReport, options: &RenderOptions, message: Message) -> Vec<String> {
+fn body(report: &CheckReport, options: &Options, message: &Message) -> Vec<String> {
     if options.statistics {
         return statistics(report, options);
     }
@@ -399,19 +399,18 @@ fn body(report: &CheckReport, options: &RenderOptions, message: Message) -> Vec<
     diagnostics(report, message)
 }
 
-pub fn render(outcome: &RunOutcome, elapsed: Duration, options: &RenderOptions) -> Rendered {
-    render_with(outcome, elapsed, options, &crate::rules::message)
+#[must_use]
+pub fn render(outcome: &RunOutcome, elapsed: Duration, options: &Options) -> Rendered {
+    with_message(outcome, elapsed, options, &rule_message)
 }
 
-/// `render`, with the rule wording injected so the formatting is testable alone.
-pub fn render_with(
+#[must_use]
+pub fn with_message(
     outcome: &RunOutcome,
     elapsed: Duration,
-    options: &RenderOptions,
-    message: Message,
+    options: &Options,
+    message: &Message,
 ) -> Rendered {
-    // Writing a baseline records the violations rather than reporting them, so only
-    // the errors remain worth printing.
     let reportable;
     let report = if outcome.written.is_none() {
         &outcome.report
@@ -422,20 +421,25 @@ pub fn render_with(
         };
         &reportable
     };
-    let found = report.violations.len() + report.errors.len() + outcome.stale;
+    let found = report
+        .violations
+        .len()
+        .strict_add(report.errors.len())
+        .strict_add(outcome.stale);
     Rendered {
         stdout: body(report, options, message),
         stderr: notices(outcome, elapsed, options),
-        exit_code: if found > 0 { 1 } else { 0 },
+        exit_code: i32::from(found > 0),
     }
 }
 
+#[must_use]
 pub fn baseline_written(
     report: &CheckReport,
     outcome: &BaselineOutcome,
-    write: &BaselineWrite,
+    write: Written,
     path: String,
-    layout: BaselineLayout,
+    layout: Layout,
 ) -> RunOutcome {
     RunOutcome {
         report: report.clone(),
@@ -450,6 +454,7 @@ pub fn baseline_written(
     }
 }
 
+#[must_use]
 pub fn baseline_applied(report: &CheckReport, outcome: &BaselineOutcome) -> RunOutcome {
     let mut suppressed = report.suppressed.clone();
     suppressed.extend(outcome.suppressed.iter().cloned());

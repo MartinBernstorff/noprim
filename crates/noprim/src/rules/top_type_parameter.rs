@@ -1,6 +1,5 @@
-//! Port of `noprim_core.rules.top_type_parameter`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
-use crate::rules::rule::{generic_message, Rule};
+use crate::rules::rule::{Rule, generic_message};
 
 pub const TOP_TYPE_PARAMETER: Rule = Rule {
     code: "NOPRIM004",
@@ -18,6 +17,7 @@ fn applies(site: &Site, config: &CheckConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules;
     use crate::rules::rule::testing::{config, denying, site};
 
     fn applies_to(surface: Surface, annotation: &str, config: &CheckConfig) -> bool {
@@ -58,6 +58,6 @@ mod tests {
 
     #[test]
     fn is_outside_the_core_preset() {
-        assert!(!crate::rules::core_selection().contains(&TOP_TYPE_PARAMETER.code()));
+        assert!(!rules::core_selection().contains(&TOP_TYPE_PARAMETER.code()));
     }
 }

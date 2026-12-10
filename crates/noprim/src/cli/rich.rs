@@ -1,20 +1,15 @@
-//! The slice of `rich` (15.0.0) that Typer's help and error output goes through:
-//! styled text with spans, word wrapping, padding, alignment, tables, columns and
-//! panels, rendered to segments and then to a string. Each function mirrors the rich
-//! method of the same name; the layout arithmetic is copied, not approximated, because
-//! byte-for-byte output depends on it.
-use unicode_width::UnicodeWidthChar;
-
-// ------------------------------------------------------------------------ style
+use core::cmp::Ordering;
+use core::fmt::Write as _;
+use core::{iter, mem};
+use std::collections::BTreeMap;
+use unicode_width::UnicodeWidthChar as _;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
     Default,
-    /// 0-15, the standard palette.
     Standard(u8),
 }
 
-/// A non-null rich `Style`. The null style is `None` wherever an `Option<Style>` is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Style {
     attributes: u16,
@@ -24,72 +19,90 @@ pub struct Style {
 }
 
 const ATTRIBUTE_NAMES: [(&str, u16); 22] = [
-    ("dim", 1),
-    ("d", 1),
-    ("bold", 0),
-    ("b", 0),
-    ("italic", 2),
-    ("i", 2),
-    ("underline", 3),
-    ("u", 3),
-    ("blink", 4),
-    ("blink2", 5),
-    ("reverse", 6),
-    ("r", 6),
-    ("conceal", 7),
-    ("c", 7),
-    ("strike", 8),
-    ("s", 8),
-    ("underline2", 9),
-    ("uu", 9),
-    ("frame", 10),
-    ("encircle", 11),
-    ("overline", 12),
-    ("o", 12),
+    ("dim", 0x0002),
+    ("d", 0x0002),
+    ("bold", 0x0001),
+    ("b", 0x0001),
+    ("italic", 0x0004),
+    ("i", 0x0004),
+    ("underline", 0x0008),
+    ("u", 0x0008),
+    ("blink", 0x0010),
+    ("blink2", 0x0020),
+    ("reverse", 0x0040),
+    ("r", 0x0040),
+    ("conceal", 0x0080),
+    ("c", 0x0080),
+    ("strike", 0x0100),
+    ("s", 0x0100),
+    ("underline2", 0x0200),
+    ("uu", 0x0200),
+    ("frame", 0x0400),
+    ("encircle", 0x0800),
+    ("overline", 0x1000),
+    ("o", 0x1000),
 ];
 
-const SGR: [&str; 13] = [
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "21", "51", "52", "53",
+const SGR: [(u16, &str); 13] = [
+    (0x0001, "1"),
+    (0x0002, "2"),
+    (0x0004, "3"),
+    (0x0008, "4"),
+    (0x0010, "5"),
+    (0x0020, "6"),
+    (0x0040, "7"),
+    (0x0080, "8"),
+    (0x0100, "9"),
+    (0x0200, "21"),
+    (0x0400, "51"),
+    (0x0800, "52"),
+    (0x1000, "53"),
 ];
+
+const COLOR_NAMES: [&str; 8] = [
+    "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
+];
+
+fn color_index(name: &str) -> Option<u8> {
+    COLOR_NAMES
+        .iter()
+        .zip(0_u8..)
+        .find(|(candidate, _)| **candidate == name)
+        .map(|(_, index)| index)
+}
 
 fn parse_color(word: &str) -> Option<Color> {
-    const NAMES: [&str; 8] = [
-        "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
-    ];
     if word == "default" {
         return Some(Color::Default);
     }
-    if let Some(index) = NAMES.iter().position(|n| *n == word) {
-        return Some(Color::Standard(index as u8));
+    if let Some(index) = color_index(word) {
+        return Some(Color::Standard(index));
     }
-    if let Some(rest) = word.strip_prefix("bright_") {
-        if let Some(index) = NAMES.iter().position(|n| *n == rest) {
-            return Some(Color::Standard(index as u8 + 8));
-        }
+    if let Some(index) = word.strip_prefix("bright_").and_then(color_index) {
+        return Some(Color::Standard(index.strict_add(8)));
     }
-    if let Some(rest) = word
-        .strip_prefix("color(")
-        .and_then(|r| r.strip_suffix(')'))
-    {
-        if let Ok(n) = rest.parse::<u8>() {
-            if n < 16 {
-                return Some(Color::Standard(n));
-            }
-        }
+    word.strip_prefix("color(")
+        .and_then(|rest| rest.strip_suffix(')'))
+        .and_then(|number| number.parse::<u8>().ok())
+        .filter(|number| *number < 16)
+        .map(Color::Standard)
+}
+
+fn color_code(color: Color, default: &str, normal: u8, bright: u8) -> String {
+    match color {
+        Color::Default => default.to_owned(),
+        Color::Standard(index) if index < 8 => normal.strict_add(index).to_string(),
+        Color::Standard(index) => bright.strict_add(index).to_string(),
     }
-    None
 }
 
 impl Style {
-    /// `Style.parse`, for the words this CLI can meet. `Err` is a syntax error; `Ok(None)`
-    /// is the null style.
-    #[allow(clippy::result_unit_err)]
-    pub fn parse(definition: &str) -> Result<Option<Style>, ()> {
+    fn parse(definition: &str) -> Result<Option<Self>, ()> {
         let normalized = definition.trim().to_lowercase();
         if normalized == "none" || normalized.is_empty() {
             return Ok(None);
         }
-        let mut style = Style::default();
+        let mut style = Self::default();
         let mut words = normalized.split_whitespace();
         while let Some(word) = words.next() {
             if word == "on" {
@@ -97,18 +110,14 @@ impl Style {
                 style.bgcolor = Some(parse_color(color).ok_or(())?);
             } else if word == "not" {
                 let attribute = words.next().ok_or(())?;
-                let bit = ATTRIBUTE_NAMES
-                    .iter()
-                    .find(|(n, _)| *n == attribute)
-                    .ok_or(())?
-                    .1;
-                style.set_attributes |= 1 << bit;
-                style.attributes &= !(1 << bit);
+                let bit = attribute_bit(attribute).ok_or(())?;
+                style.set_attributes |= bit;
+                style.attributes &= !bit;
             } else if word == "link" {
-                words.next().ok_or(())?;
-            } else if let Some((_, bit)) = ATTRIBUTE_NAMES.iter().find(|(n, _)| *n == word) {
-                style.set_attributes |= 1 << bit;
-                style.attributes |= 1 << bit;
+                let _target: &str = words.next().ok_or(())?;
+            } else if let Some(bit) = attribute_bit(word) {
+                style.set_attributes |= bit;
+                style.attributes |= bit;
             } else {
                 style.color = Some(parse_color(word).ok_or(())?);
             }
@@ -116,58 +125,60 @@ impl Style {
         Ok(Some(style))
     }
 
-    fn parsed(definition: &str) -> Option<Style> {
-        Style::parse(definition).ok().flatten()
+    fn parsed(definition: &str) -> Option<Self> {
+        Self::parse(definition).ok().flatten()
     }
 
-    fn ansi_codes(&self) -> String {
-        let mut sgr: Vec<String> = Vec::new();
+    fn ansi_codes(self) -> String {
         let attributes = self.attributes & self.set_attributes;
-        for (bit, code) in SGR.iter().enumerate() {
-            if attributes & (1 << bit) != 0 {
-                sgr.push((*code).to_string());
-            }
-        }
+        let mut sgr: Vec<String> = SGR
+            .iter()
+            .filter(|(bit, _)| attributes & bit != 0)
+            .map(|(_, code)| (*code).to_owned())
+            .collect();
         if let Some(color) = self.color {
-            sgr.push(match color {
-                Color::Default => "39".to_string(),
-                Color::Standard(n) if n < 8 => (30 + n).to_string(),
-                Color::Standard(n) => (82 + n).to_string(),
-            });
+            sgr.push(color_code(color, "39", 30, 82));
         }
         if let Some(color) = self.bgcolor {
-            sgr.push(match color {
-                Color::Default => "49".to_string(),
-                Color::Standard(n) if n < 8 => (40 + n).to_string(),
-                Color::Standard(n) => (92 + n).to_string(),
-            });
+            sgr.push(color_code(color, "49", 40, 92));
         }
         sgr.join(";")
     }
 
-    fn without_color(&self) -> Style {
-        Style {
+    const fn without_color(self) -> Self {
+        Self {
             color: None,
             bgcolor: None,
-            ..*self
+            ..self
         }
     }
 }
 
-/// `Style.__add__`, lifted over the null style.
+fn attribute_bit(word: &str) -> Option<u16> {
+    ATTRIBUTE_NAMES
+        .iter()
+        .find(|(name, _)| *name == word)
+        .map(|(_, bit)| *bit)
+}
+
+#[must_use]
 pub fn add(base: Option<Style>, over: Option<Style>) -> Option<Style> {
     match (base, over) {
         (None, other) | (other, None) => other,
-        (Some(a), Some(b)) => Some(Style {
-            color: b.color.or(a.color),
-            bgcolor: b.bgcolor.or(a.bgcolor),
-            attributes: (a.attributes & !b.set_attributes) | (b.attributes & b.set_attributes),
-            set_attributes: a.set_attributes | b.set_attributes,
-        }),
+        (Some(below), Some(above)) => {
+            let kept = below.attributes & !above.set_attributes;
+            let overridden = above.attributes & above.set_attributes;
+            Some(Style {
+                color: above.color.or(below.color),
+                bgcolor: above.bgcolor.or(below.bgcolor),
+                attributes: kept | overridden,
+                set_attributes: below.set_attributes | above.set_attributes,
+            })
+        }
     }
 }
 
-/// `console.get_style(name)`: Typer's theme first, then a style definition.
+#[must_use]
 pub fn get_style(name: &str) -> Option<Style> {
     let definition = match name {
         "option" => "bold cyan",
@@ -182,51 +193,51 @@ pub fn get_style(name: &str) -> Option<Style> {
     Style::parsed(definition)
 }
 
-// ------------------------------------------------------------------------ cells
-
-pub fn char_width(c: char) -> usize {
-    let code = c as u32;
-    if code < 32 || (0x7f..0xa0).contains(&code) {
+#[must_use]
+pub fn char_width(character: char) -> usize {
+    if character < ' ' || ('\u{7f}'..'\u{a0}').contains(&character) {
         return 0;
     }
-    c.width().unwrap_or(0)
+    character.width().unwrap_or(0)
 }
 
+#[must_use]
 pub fn cell_len(text: &[char]) -> usize {
-    text.iter().map(|c| char_width(*c)).sum()
+    text.iter().map(|character| char_width(*character)).sum()
 }
 
+#[must_use]
 pub fn str_cell_len(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
 fn set_cell_size(text: &[char], total: usize) -> Vec<char> {
     let mut out = Vec::new();
-    let mut size = 0;
-    for c in text {
-        let width = char_width(*c);
-        if size + width > total {
+    let mut size = 0_usize;
+    for character in text {
+        let width = char_width(*character);
+        if size.strict_add(width) > total {
             break;
         }
-        out.push(*c);
-        size += width;
+        out.push(*character);
+        size = size.strict_add(width);
     }
-    out.extend(std::iter::repeat_n(' ', total - size));
+    out.extend(iter::repeat_n(' ', total.strict_sub(size)));
     out
 }
 
 fn chop_cells(text: &[char], width: usize) -> Vec<Vec<char>> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
-    let mut size = 0;
-    for c in text {
-        let w = char_width(*c);
-        if size + w > width && !line.is_empty() {
-            lines.push(std::mem::take(&mut line));
+    let mut size = 0_usize;
+    for character in text {
+        let ch_width = char_width(*character);
+        if size.strict_add(ch_width) > width && !line.is_empty() {
+            lines.push(mem::take(&mut line));
             size = 0;
         }
-        line.push(*c);
-        size += w;
+        line.push(*character);
+        size = size.strict_add(ch_width);
     }
     if !line.is_empty() {
         lines.push(line);
@@ -234,19 +245,19 @@ fn chop_cells(text: &[char], width: usize) -> Vec<Vec<char>> {
     lines
 }
 
-/// Python's `str.isspace`, which `\s` follows.
-pub fn py_isspace(c: char) -> bool {
-    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+#[must_use]
+pub fn py_isspace(character: char) -> bool {
+    character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
 
-/// Python's `\w`.
-pub fn py_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+#[must_use]
+pub fn py_word(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
 }
 
-fn is_line_break(c: char) -> bool {
+const fn is_line_break(character: char) -> bool {
     matches!(
-        c,
+        character,
         '\n' | '\r'
             | '\u{0b}'
             | '\u{0c}'
@@ -259,64 +270,87 @@ fn is_line_break(c: char) -> bool {
     )
 }
 
-/// `rich._wrap.divide_line`.
-fn divide_line(text: &[char], width: usize, fold: bool) -> Vec<usize> {
-    let mut breaks = Vec::new();
-    let mut cell_offset = 0usize;
-    let mut position = 0;
-    while position < text.len() {
-        // re_word = \s*\S+\s*, anchored at position.
-        let start = position;
-        let mut end = position;
-        while end < text.len() && py_isspace(text[end]) {
-            end += 1;
-        }
-        if end == text.len() {
-            break;
-        }
-        while end < text.len() && !py_isspace(text[end]) {
-            end += 1;
-        }
-        let word_end = end;
-        while end < text.len() && py_isspace(text[end]) {
-            end += 1;
-        }
-        position = end;
-        let word = &text[start..end];
-        let word_length = cell_len(&text[start..word_end]);
-        let remaining_space = width as isize - cell_offset as isize;
-        if remaining_space >= word_length as isize {
-            cell_offset += cell_len(word);
-        } else if word_length > width {
-            if fold {
-                let folded = chop_cells(word, width);
-                let mut start = start;
-                let count = folded.len();
-                for (index, line) in folded.iter().enumerate() {
-                    if start != 0 {
-                        breaks.push(start);
-                    }
-                    if index == count - 1 {
-                        cell_offset = cell_len(line);
-                    } else {
-                        start += line.len();
-                    }
-                }
-            } else {
-                if start != 0 {
-                    breaks.push(start);
-                }
-                cell_offset = cell_len(word);
-            }
-        } else if cell_offset != 0 && start != 0 {
-            breaks.push(start);
-            cell_offset = cell_len(word);
-        }
-    }
-    breaks
+fn run_end(text: &[char], start: usize, keep: fn(char) -> bool) -> usize {
+    text.get(start..).map_or(start, |rest| {
+        start.strict_add(
+            rest.iter()
+                .take_while(|character| keep(**character))
+                .count(),
+        )
+    })
 }
 
-// ------------------------------------------------------------------------ text
+struct LineDivider {
+    width: usize,
+    fold: bool,
+    breaks: Vec<usize>,
+    cell_offset: usize,
+}
+
+impl LineDivider {
+    fn place(&mut self, word: &[char], start: usize, word_length: usize) {
+        if self.cell_offset.strict_add(word_length) <= self.width {
+            self.cell_offset = self.cell_offset.strict_add(cell_len(word));
+            return;
+        }
+        if word_length > self.width {
+            if self.fold {
+                self.fold_word(word, start);
+            } else {
+                self.break_at(start);
+                self.cell_offset = cell_len(word);
+            }
+            return;
+        }
+        if self.cell_offset != 0 && start != 0 {
+            self.breaks.push(start);
+            self.cell_offset = cell_len(word);
+        }
+    }
+
+    fn fold_word(&mut self, word: &[char], start: usize) {
+        let folded = chop_cells(word, self.width);
+        let last = folded.len().saturating_sub(1);
+        let mut line_start = start;
+        for (index, line) in folded.iter().enumerate() {
+            self.break_at(line_start);
+            if index == last {
+                self.cell_offset = cell_len(line);
+            } else {
+                line_start = line_start.strict_add(line.len());
+            }
+        }
+    }
+
+    fn break_at(&mut self, offset: usize) {
+        if offset != 0 {
+            self.breaks.push(offset);
+        }
+    }
+}
+
+fn divide_line(text: &[char], width: usize, fold: bool) -> Vec<usize> {
+    let mut divider = LineDivider {
+        width,
+        fold,
+        breaks: Vec::new(),
+        cell_offset: 0,
+    };
+    let mut position = 0;
+    while position < text.len() {
+        let start = position;
+        let word_start = run_end(text, start, py_isspace);
+        if word_start == text.len() {
+            break;
+        }
+        let word_end = run_end(text, word_start, |character| !py_isspace(character));
+        position = run_end(text, word_end, py_isspace);
+        let word = text.get(start..position).unwrap_or_default();
+        let word_length = cell_len(text.get(start..word_end).unwrap_or_default());
+        divider.place(word, start, word_length);
+    }
+    divider.breaks
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Justify {
@@ -331,11 +365,21 @@ pub enum Overflow {
     Ellipsis,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
     pub style: Option<Style>,
+}
+
+impl Span {
+    const fn shifted(self, offset: usize) -> Self {
+        Self {
+            start: self.start.strict_add(offset),
+            end: self.end.strict_add(offset),
+            style: self.style,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -351,13 +395,72 @@ pub struct Text {
 
 fn strip_control_codes(text: &str) -> Vec<char> {
     text.chars()
-        .filter(|c| !matches!(*c as u32, 7 | 8 | 11 | 12 | 13))
+        .filter(|character| !matches!(*character, '\u{7}' | '\u{8}' | '\u{b}' | '\u{c}' | '\r'))
         .collect()
 }
 
+fn crop_spans(spans: &[Span], max_offset: usize) -> Vec<Span> {
+    spans
+        .iter()
+        .filter(|span| span.start < max_offset)
+        .map(|span| Span {
+            end: max_offset.min(span.end),
+            ..*span
+        })
+        .collect()
+}
+
+fn clip_span(span: &Span, line_start: usize, line_end: usize) -> Option<Span> {
+    let new_start = span.start.saturating_sub(line_start);
+    let new_end = span
+        .end
+        .saturating_sub(line_start)
+        .min(line_end.strict_sub(line_start));
+    (new_end > new_start).then_some(Span {
+        start: new_start,
+        end: new_end,
+        style: span.style,
+    })
+}
+
+fn remap_offset(new_index: &[usize], offset: usize) -> usize {
+    new_index
+        .get(offset)
+        .or_else(|| new_index.last())
+        .copied()
+        .unwrap_or_default()
+}
+
+fn push_tab(chars: &mut Vec<char>, column: usize, tab_size: usize) -> usize {
+    chars.push(' ');
+    let next_column = column.strict_add(1);
+    let remainder = next_column.strict_rem(tab_size);
+    if remainder == 0 {
+        return next_column;
+    }
+    let spaces = tab_size.strict_sub(remainder);
+    chars.extend(iter::repeat_n(' ', spaces));
+    next_column.strict_add(spaces)
+}
+
+fn stacked_style(stack: &[usize], style_map: &[Option<Style>]) -> Option<Style> {
+    let mut ids = stack.to_vec();
+    ids.sort_unstable();
+    ids.iter().fold(None, |acc, open| {
+        add(acc, style_map.get(*open).copied().flatten())
+    })
+}
+
+fn remove_first(stack: &mut Vec<usize>, span_id: usize) {
+    if let Some(position) = stack.iter().position(|open| *open == span_id) {
+        let _closed: usize = stack.remove(position);
+    }
+}
+
 impl Text {
-    pub fn new(text: &str, style: Option<Style>) -> Text {
-        Text {
+    #[must_use]
+    pub fn new(text: &str, style: Option<Style>) -> Self {
+        Self {
             chars: strip_control_codes(text),
             style,
             justify: None,
@@ -368,24 +471,28 @@ impl Text {
         }
     }
 
+    #[must_use]
     pub fn plain(&self) -> String {
         self.chars.iter().collect()
     }
 
-    pub fn is_empty(&self) -> bool {
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }
 
-    pub fn len(&self) -> usize {
+    #[must_use]
+    pub const fn len(&self) -> usize {
         self.chars.len()
     }
 
+    #[must_use]
     pub fn cell_len(&self) -> usize {
         cell_len(&self.chars)
     }
 
-    fn blank_like(&self, chars: Vec<char>) -> Text {
-        Text {
+    fn blank_like(&self, chars: Vec<char>) -> Self {
+        Self {
             chars,
             style: self.style,
             justify: self.justify,
@@ -396,29 +503,14 @@ impl Text {
         }
     }
 
-    /// The `plain` setter.
     fn set_plain(&mut self, chars: Vec<char>) {
-        if chars != self.chars {
-            let old_length = self.chars.len();
-            self.chars = chars;
-            if old_length > self.chars.len() {
-                let max_offset = self.chars.len();
-                self.spans = self
-                    .spans
-                    .iter()
-                    .filter(|s| s.start < max_offset)
-                    .map(|s| {
-                        if s.end < max_offset {
-                            s.clone()
-                        } else {
-                            Span {
-                                end: max_offset.min(s.end),
-                                ..s.clone()
-                            }
-                        }
-                    })
-                    .collect();
-            }
+        if chars == self.chars {
+            return;
+        }
+        let old_length = self.chars.len();
+        self.chars = chars;
+        if old_length > self.chars.len() {
+            self.spans = crop_spans(&self.spans, self.chars.len());
         }
     }
 
@@ -431,64 +523,46 @@ impl Text {
         if style.is_some() {
             self.spans.push(Span {
                 start: offset,
-                end: offset + sanitized.len(),
+                end: offset.strict_add(sanitized.len()),
                 style,
             });
         }
         self.chars.extend(sanitized);
     }
 
-    pub fn append_text(&mut self, text: &Text) {
-        if text.chars.is_empty() {
-            return;
+    pub fn append_text(&mut self, text: &Self) {
+        if !text.chars.is_empty() {
+            self.extend_with(text);
         }
+    }
+
+    fn extend_with(&mut self, text: &Self) {
         let offset = self.len();
         if text.style.is_some() {
             self.spans.push(Span {
                 start: offset,
-                end: offset + text.len(),
+                end: offset.strict_add(text.len()),
                 style: text.style,
             });
         }
         self.chars.extend(text.chars.iter().copied());
-        self.spans.extend(text.spans.iter().map(|s| Span {
-            start: s.start + offset,
-            end: s.end + offset,
-            style: s.style,
-        }));
+        self.spans
+            .extend(text.spans.iter().map(|span| span.shifted(offset)));
     }
 
-    /// `separator.join(lines)`.
-    fn join(separator: &Text, lines: &[Text]) -> Text {
-        let mut new_text = Text {
+    fn join(separator: &Self, lines: &[Self]) -> Self {
+        let mut joined = Self {
             spans: Vec::new(),
             chars: Vec::new(),
             ..separator.clone()
         };
-        let mut offset = 0;
-        let mut push = |new_text: &mut Text, text: &Text| {
-            new_text.chars.extend(text.chars.iter().copied());
-            if text.style.is_some() {
-                new_text.spans.push(Span {
-                    start: offset,
-                    end: offset + text.len(),
-                    style: text.style,
-                });
-            }
-            new_text.spans.extend(text.spans.iter().map(|s| Span {
-                start: s.start + offset,
-                end: s.end + offset,
-                style: s.style,
-            }));
-            offset += text.len();
-        };
         for (index, line) in lines.iter().enumerate() {
-            push(&mut new_text, line);
-            if !separator.chars.is_empty() && index + 1 < lines.len() {
-                push(&mut new_text, separator);
+            joined.extend_with(line);
+            if !separator.chars.is_empty() && index.strict_add(1) < lines.len() {
+                joined.extend_with(separator);
             }
         }
-        new_text
+        joined
     }
 
     pub fn stylize_before(&mut self, style: Option<Style>) {
@@ -505,22 +579,8 @@ impl Text {
     }
 
     fn right_crop(&mut self, amount: usize) {
-        let max_offset = self.len() - amount;
-        self.spans = self
-            .spans
-            .iter()
-            .filter(|s| s.start < max_offset)
-            .map(|s| {
-                if s.end < max_offset {
-                    s.clone()
-                } else {
-                    Span {
-                        end: max_offset.min(s.end),
-                        ..s.clone()
-                    }
-                }
-            })
-            .collect();
+        let max_offset = self.len().strict_sub(amount);
+        self.spans = crop_spans(&self.spans, max_offset);
         self.chars.truncate(max_offset);
     }
 
@@ -530,37 +590,37 @@ impl Text {
         }
         let mut chars = vec![' '; count];
         chars.extend(self.chars.iter().copied());
-        chars.extend(std::iter::repeat_n(' ', count));
+        chars.extend(iter::repeat_n(' ', count));
         self.set_plain(chars);
         for span in &mut self.spans {
-            span.start += count;
-            span.end += count;
+            *span = span.shifted(count);
         }
     }
 
     fn rstrip_end(&mut self, size: usize) {
         let length = self.len();
-        if length > size {
-            let excess = length - size;
-            let whitespace = self
-                .chars
-                .iter()
-                .rev()
-                .take_while(|c| py_isspace(**c))
-                .count();
-            if whitespace > 0 {
-                self.right_crop(whitespace.min(excess));
-            }
+        if length <= size {
+            return;
+        }
+        let excess = length.strict_sub(size);
+        let whitespace = self
+            .chars
+            .iter()
+            .rev()
+            .take_while(|character| py_isspace(**character))
+            .count();
+        if whitespace > 0 {
+            self.right_crop(whitespace.min(excess));
         }
     }
 
     pub fn truncate(&mut self, max_width: usize, overflow: Option<Overflow>, pad: bool) {
-        let overflow = overflow.or(self.overflow).unwrap_or(Overflow::Fold);
+        let resolved = overflow.or(self.overflow).unwrap_or(Overflow::Fold);
         let length = self.cell_len();
         if length > max_width {
-            let chars = if overflow == Overflow::Ellipsis {
+            let chars = if resolved == Overflow::Ellipsis {
                 let mut chars = set_cell_size(&self.chars, max_width.saturating_sub(1));
-                chars.push('…');
+                chars.push('\u{2026}');
                 chars
             } else {
                 set_cell_size(&self.chars, max_width)
@@ -569,7 +629,7 @@ impl Text {
         }
         if pad && length < max_width {
             self.chars
-                .extend(std::iter::repeat_n(' ', max_width - length));
+                .extend(iter::repeat_n(' ', max_width.strict_sub(length)));
         }
     }
 
@@ -578,185 +638,191 @@ impl Text {
             return;
         }
         let mut chars = Vec::new();
-        let mut new_index = Vec::with_capacity(self.chars.len() + 1);
+        let mut new_index = Vec::with_capacity(self.chars.len().strict_add(1));
         let mut column = 0;
-        for c in &self.chars {
+        for character in &self.chars {
             new_index.push(chars.len());
-            if *c == '\n' {
-                chars.push('\n');
-                column = 0;
-            } else if *c == '\t' {
-                chars.push(' ');
-                column += 1;
-                let remainder = column % tab_size;
-                if remainder != 0 {
-                    let spaces = tab_size - remainder;
-                    chars.extend(std::iter::repeat_n(' ', spaces));
-                    column += spaces;
+            match *character {
+                '\n' => {
+                    chars.push('\n');
+                    column = 0;
                 }
-            } else {
-                chars.push(*c);
-                column += char_width(*c);
+                '\t' => column = push_tab(&mut chars, column, tab_size),
+                other => {
+                    chars.push(other);
+                    column = column.strict_add(char_width(other));
+                }
             }
         }
         new_index.push(chars.len());
         for span in &mut self.spans {
-            span.start = new_index[span.start.min(new_index.len() - 1)];
-            span.end = new_index[span.end.min(new_index.len() - 1)];
+            span.start = remap_offset(&new_index, span.start);
+            span.end = remap_offset(&new_index, span.end);
         }
         self.chars = chars;
     }
 
-    fn divide(&self, offsets: &[usize]) -> Vec<Text> {
+    fn divide(&self, offsets: &[usize]) -> Vec<Self> {
         if offsets.is_empty() {
             return vec![self.clone()];
         }
         let mut bounds = vec![0];
         bounds.extend_from_slice(offsets);
         bounds.push(self.len());
-        let ranges: Vec<(usize, usize)> = bounds.windows(2).map(|w| (w[0], w[1])).collect();
-        let mut lines: Vec<Text> = ranges
+        let ranges: Vec<(usize, usize)> = bounds
             .iter()
-            .map(|(s, e)| self.blank_like(self.chars[*s..*e].to_vec()))
+            .copied()
+            .zip(bounds.iter().copied().skip(1))
+            .collect();
+        let mut lines: Vec<Self> = ranges
+            .iter()
+            .map(|(start, end)| {
+                self.blank_like(self.chars.get(*start..*end).unwrap_or_default().to_vec())
+            })
             .collect();
         for span in &self.spans {
             for (line, (line_start, line_end)) in lines.iter_mut().zip(&ranges) {
-                let new_start = (span.start as isize - *line_start as isize).max(0);
-                let new_end = (span.end as isize - *line_start as isize)
-                    .min((line_end - line_start) as isize);
-                if new_end > new_start {
-                    line.spans.push(Span {
-                        start: new_start as usize,
-                        end: new_end as usize,
-                        style: span.style,
-                    });
-                }
+                line.spans.extend(clip_span(span, *line_start, *line_end));
             }
         }
         lines
     }
 
-    /// `split("\n", allow_blank=...)`.
-    fn split_lines(&self, allow_blank: bool) -> Vec<Text> {
+    fn split_lines(&self, allow_blank: bool) -> Vec<Self> {
         if !self.chars.contains(&'\n') {
             return vec![self.clone()];
         }
-        let mut offsets = Vec::new();
-        for (index, c) in self.chars.iter().enumerate() {
-            if *c == '\n' {
-                offsets.push(index);
-                offsets.push(index + 1);
-            }
-        }
-        let mut lines: Vec<Text> = self
+        let offsets: Vec<usize> = self
+            .chars
+            .iter()
+            .enumerate()
+            .filter(|(_, character)| **character == '\n')
+            .flat_map(|(index, _)| [index, index.strict_add(1)])
+            .collect();
+        let mut lines: Vec<Self> = self
             .divide(&offsets)
             .into_iter()
-            .filter(|l| l.chars != ['\n'])
+            .filter(|line| line.chars != ['\n'])
             .collect();
         if !allow_blank && self.chars.last() == Some(&'\n') {
-            lines.pop();
+            let _blank: Option<Self> = lines.pop();
         }
         lines
     }
 
+    #[must_use]
     pub fn wrap(
         &self,
         width: usize,
         justify: Justify,
         overflow: Overflow,
         no_wrap: bool,
-    ) -> Vec<Text> {
-        let mut lines = Vec::new();
-        for mut line in self.split_lines(true) {
-            if line.chars.contains(&'\t') {
-                line.expand_tabs(8);
-            }
-            let mut new_lines = if no_wrap {
-                vec![line]
-            } else {
-                let offsets = divide_line(&line.chars, width, overflow == Overflow::Fold);
-                let mut new_lines = line.divide(&offsets);
-                for l in &mut new_lines {
-                    l.rstrip_end(width);
-                }
-                new_lines
-            };
-            if justify == Justify::Left {
-                for l in &mut new_lines {
-                    l.truncate(width, Some(overflow), true);
-                }
-            }
-            for l in &mut new_lines {
-                l.truncate(width, Some(overflow), false);
-            }
-            lines.extend(new_lines);
-        }
-        lines
+    ) -> Vec<Self> {
+        self.split_lines(true)
+            .into_iter()
+            .flat_map(|line| line.wrap_line(width, justify, overflow, no_wrap))
+            .collect()
     }
 
-    pub fn render(&self, end: &str) -> Vec<Segment> {
-        let mut segments = Vec::new();
-        let text = &self.chars;
-        if self.spans.is_empty() {
-            segments.push(Segment::new(text.iter().collect(), None));
-        } else {
-            let mut style_map = vec![self.style];
-            style_map.extend(self.spans.iter().map(|s| s.style));
-            let mut events: Vec<(usize, bool, usize)> = vec![(0, false, 0)];
-            events.extend(
-                self.spans
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (s.start, false, i + 1)),
-            );
-            events.extend(
-                self.spans
-                    .iter()
-                    .enumerate()
-                    .map(|(i, s)| (s.end, true, i + 1)),
-            );
-            events.push((text.len(), true, 0));
-            events.sort_by_key(|(offset, leaving, _)| (*offset, *leaving));
-            let mut stack: Vec<usize> = Vec::new();
-            for pair in events.windows(2) {
-                let (offset, leaving, id) = pair[0];
-                let next_offset = pair[1].0;
-                if leaving {
-                    if let Some(position) = stack.iter().position(|s| *s == id) {
-                        stack.remove(position);
-                    }
-                } else {
-                    stack.push(id);
-                }
-                if next_offset > offset {
-                    let mut ids = stack.clone();
-                    ids.sort();
-                    let style = ids.iter().fold(None, |acc, id| add(acc, style_map[*id]));
-                    segments.push(Segment::new(
-                        text[offset..next_offset].iter().collect(),
-                        style,
-                    ));
-                }
-            }
+    fn wrap_line(
+        mut self,
+        width: usize,
+        justify: Justify,
+        overflow: Overflow,
+        no_wrap: bool,
+    ) -> Vec<Self> {
+        if self.chars.contains(&'\t') {
+            self.expand_tabs(8);
         }
+        let mut new_lines = if no_wrap {
+            vec![self]
+        } else {
+            self.divide_to_width(width, overflow)
+        };
+        let pad = justify == Justify::Left;
+        for part in &mut new_lines {
+            if pad {
+                part.truncate(width, Some(overflow), true);
+            }
+            part.truncate(width, Some(overflow), false);
+        }
+        new_lines
+    }
+
+    fn divide_to_width(&self, width: usize, overflow: Overflow) -> Vec<Self> {
+        let offsets = divide_line(&self.chars, width, overflow == Overflow::Fold);
+        let mut divided = self.divide(&offsets);
+        for part in &mut divided {
+            part.rstrip_end(width);
+        }
+        divided
+    }
+
+    #[must_use]
+    pub fn render(&self, end: &str) -> Vec<Segment> {
+        let mut segments = if self.spans.is_empty() {
+            vec![Segment::new(self.plain(), None)]
+        } else {
+            self.render_spans()
+        };
         if !end.is_empty() {
-            segments.push(Segment::new(end.to_string(), None));
+            segments.push(Segment::new(end.to_owned(), None));
+        }
+        segments
+    }
+
+    fn render_spans(&self) -> Vec<Segment> {
+        let text = &self.chars;
+        let mut style_map = vec![self.style];
+        style_map.extend(self.spans.iter().map(|span| span.style));
+        let mut events: Vec<(usize, bool, usize)> = vec![(0, false, 0)];
+        events.extend(
+            self.spans
+                .iter()
+                .zip(1_usize..)
+                .map(|(span, span_id)| (span.start, false, span_id)),
+        );
+        events.extend(
+            self.spans
+                .iter()
+                .zip(1_usize..)
+                .map(|(span, span_id)| (span.end, true, span_id)),
+        );
+        events.push((text.len(), true, 0));
+        events.sort_by_key(|(offset, leaving, _)| (*offset, *leaving));
+        let mut stack: Vec<usize> = Vec::new();
+        let mut segments = Vec::new();
+        for (&(offset, leaving, span_id), &(next_offset, _, _)) in
+            events.iter().zip(events.iter().skip(1))
+        {
+            if leaving {
+                remove_first(&mut stack, span_id);
+            } else {
+                stack.push(span_id);
+            }
+            if next_offset > offset {
+                let style = stacked_style(&stack, &style_map);
+                let run = text.get(offset..next_offset).unwrap_or_default();
+                segments.push(Segment::new(run.iter().collect(), style));
+            }
         }
         segments
     }
 
     fn measure(&self) -> (usize, usize) {
         let plain = self.plain();
-        let max_text_width = plain
-            .split(is_line_break)
-            .map(str_cell_len)
-            .max()
-            .unwrap_or(0);
-        let lines_empty = plain.is_empty();
-        let max_text_width = if lines_empty { 0 } else { max_text_width };
+        let max_text_width = if plain.is_empty() {
+            0
+        } else {
+            plain
+                .split(is_line_break)
+                .map(str_cell_len)
+                .max()
+                .unwrap_or(0)
+        };
         let min_text_width = plain
             .split(py_isspace)
-            .filter(|w| !w.is_empty())
+            .filter(|word| !word.is_empty())
             .map(str_cell_len)
             .max()
             .unwrap_or(max_text_width);
@@ -764,145 +830,159 @@ impl Text {
     }
 }
 
-/// `Text.from_markup` / `rich.markup.render`, without emoji codes.
+fn markup_tag(chars: &[char], start: usize) -> Option<(usize, usize)> {
+    let bracket = run_end(chars, start, |character| character == '\\');
+    if chars.get(bracket) != Some(&'[') {
+        return None;
+    }
+    let name_start = bracket.strict_add(1);
+    if !matches!(chars.get(name_start), Some('a'..='z' | '#' | '/' | '@')) {
+        return None;
+    }
+    let close = run_end(chars, name_start, |character| {
+        character != ']' && character != '['
+    });
+    (chars.get(close) == Some(&']')).then_some((bracket, close))
+}
+
+struct Markup {
+    text: Text,
+    stack: Vec<(usize, String)>,
+    spans: Vec<Span>,
+}
+
+impl Markup {
+    fn plain(&mut self, chars: &[char]) {
+        let plain: String = chars.iter().collect();
+        self.text.append_str(&plain.replace("\\[", "["), None);
+    }
+
+    fn tag_at(&mut self, chars: &[char], start: usize, bracket: usize, close: usize) -> bool {
+        let escapes = bracket.strict_sub(start);
+        let backslashes = escapes.strict_div(2);
+        if backslashes > 0 {
+            self.text.append_str(&"\\".repeat(backslashes), None);
+        }
+        if escapes.strict_rem(2) == 1 {
+            let literal: String = chars
+                .get(bracket..=close)
+                .unwrap_or_default()
+                .iter()
+                .collect();
+            self.text.append_str(&literal, None);
+            return true;
+        }
+        let name_start = bracket.strict_add(1);
+        let tag: String = chars
+            .get(name_start..close)
+            .unwrap_or_default()
+            .iter()
+            .collect();
+        self.tag(&tag)
+    }
+
+    fn tag(&mut self, tag: &str) -> bool {
+        let (name, parameters) = tag
+            .split_once('=')
+            .map_or((tag, None), |(name, parameters)| (name, Some(parameters)));
+        if let Some(closing) = name.strip_prefix('/') {
+            let Some((open_start, open)) = self.pop(closing.trim()) else {
+                return false;
+            };
+            self.spans.push(Span {
+                start: open_start,
+                end: self.text.len(),
+                style: get_style(&open),
+            });
+        } else {
+            let full =
+                parameters.map_or_else(|| name.to_owned(), |given| format!("{name} {given}"));
+            self.stack.push((self.text.len(), full.trim().to_owned()));
+        }
+        true
+    }
+
+    fn pop(&mut self, closing: &str) -> Option<(usize, String)> {
+        if closing.is_empty() {
+            return self.stack.pop();
+        }
+        self.stack
+            .iter()
+            .rposition(|(_, open)| open == closing)
+            .map(|index| self.stack.remove(index))
+    }
+
+    fn finish(mut self) -> Text {
+        let length = self.text.len();
+        while let Some((start, open)) = self.stack.pop() {
+            if !open.is_empty() {
+                self.spans.push(Span {
+                    start,
+                    end: length,
+                    style: get_style(&open),
+                });
+            }
+        }
+        self.spans.reverse();
+        self.spans.sort_by_key(|span| span.start);
+        self.text.spans.extend(self.spans);
+        self.text
+    }
+}
+
+#[must_use]
 pub fn from_markup(markup: &str, style: Option<Style>) -> Text {
     let chars: Vec<char> = markup.chars().collect();
     if !chars.contains(&'[') {
         return Text::new(markup, style);
     }
-    let mut text = Text::new("", style);
-    let mut stack: Vec<(usize, String)> = Vec::new();
-    let mut spans: Vec<Span> = Vec::new();
+    let mut parser = Markup {
+        text: Text::new("", style),
+        stack: Vec::new(),
+        spans: Vec::new(),
+    };
     let mut position = 0;
     let mut search = 0;
-    let fallback = || Text::new(markup, style);
     while search < chars.len() {
-        // RE_TAGS: ((\\*)\[([a-z#/@][^[]*?)])
         let start = search;
-        let mut cursor = start;
-        while cursor < chars.len() && chars[cursor] == '\\' {
-            cursor += 1;
-        }
-        let escapes = cursor - start;
-        let matched = cursor + 1 < chars.len()
-            && chars[cursor] == '['
-            && matches!(chars[cursor + 1], 'a'..='z' | '#' | '/' | '@')
-            && {
-                let mut close = cursor + 1;
-                while close < chars.len() && chars[close] != ']' && chars[close] != '[' {
-                    close += 1;
-                }
-                close < chars.len() && chars[close] == ']'
-            };
-        if !matched {
-            search += 1;
+        let Some((bracket, close)) = markup_tag(&chars, start) else {
+            search = search.strict_add(1);
             continue;
-        }
-        let mut close = cursor + 1;
-        while chars[close] != ']' {
-            close += 1;
-        }
-        let end = close + 1;
+        };
         if start > position {
-            let plain: String = chars[position..start].iter().collect();
-            text.append_str(&plain.replace("\\[", "["), None);
+            parser.plain(chars.get(position..start).unwrap_or_default());
         }
-        let backslashes = escapes / 2;
-        let escaped = escapes % 2 == 1;
-        if backslashes > 0 {
-            text.append_str(&"\\".repeat(backslashes), None);
+        if !parser.tag_at(&chars, start, bracket, close) {
+            return Text::new(markup, style);
         }
-        if escaped {
-            let literal: String = chars[cursor..end].iter().collect();
-            text.append_str(&literal, None);
-            position = end;
-            search = end;
-            continue;
-        }
-        let tag: String = chars[cursor + 1..close].iter().collect();
-        let (name, parameters) = match tag.split_once('=') {
-            Some((name, parameters)) => (name.to_string(), Some(parameters.to_string())),
-            None => (tag.clone(), None),
-        };
-        let full = match &parameters {
-            None => name.clone(),
-            Some(p) => format!("{name} {p}"),
-        };
-        if let Some(closing) = name.strip_prefix('/') {
-            let closing = closing.trim();
-            let popped = if closing.is_empty() {
-                stack.pop()
-            } else {
-                stack
-                    .iter()
-                    .rposition(|(_, n)| n == closing)
-                    .map(|i| stack.remove(i))
-            };
-            let Some((open_start, open)) = popped else {
-                return fallback();
-            };
-            spans.push(Span {
-                start: open_start,
-                end: text.len(),
-                style: get_style(&open),
-            });
-        } else {
-            stack.push((text.len(), full.trim().to_string()));
-        }
-        position = end;
-        search = end;
+        position = close.strict_add(1);
+        search = position;
     }
     if position < chars.len() {
-        let plain: String = chars[position..].iter().collect();
-        text.append_str(&plain.replace("\\[", "["), None);
+        parser.plain(chars.get(position..).unwrap_or_default());
     }
-    let length = text.len();
-    while let Some((start, open)) = stack.pop() {
-        if !open.is_empty() {
-            spans.push(Span {
-                start,
-                end: length,
-                style: get_style(&open),
-            });
-        }
-    }
-    spans.reverse();
-    spans.sort_by_key(|s| s.start);
-    text.spans.extend(spans);
-    text
+    parser.finish()
 }
 
-/// `rich.markup.escape`.
+#[must_use]
 pub fn escape(markup: &str) -> String {
     let chars: Vec<char> = markup.chars().collect();
     let mut out = String::new();
     let mut index = 0;
-    while index < chars.len() {
-        let start = index;
-        let mut cursor = index;
-        while cursor < chars.len() && chars[cursor] == '\\' {
-            cursor += 1;
-        }
-        let is_tag = cursor + 1 < chars.len()
-            && chars[cursor] == '['
-            && matches!(chars[cursor + 1], 'a'..='z' | '#' | '/' | '@')
-            && {
-                let mut close = cursor + 1;
-                while close < chars.len() && chars[close] != ']' && chars[close] != '[' {
-                    close += 1;
-                }
-                close < chars.len() && chars[close] == ']'
-            };
-        if is_tag {
-            let backslashes: String = chars[start..cursor].iter().collect();
+    while let Some(character) = chars.get(index) {
+        if let Some((bracket, _)) = markup_tag(&chars, index) {
+            let backslashes: String = chars
+                .get(index..bracket)
+                .unwrap_or_default()
+                .iter()
+                .collect();
             out.push_str(&backslashes);
             out.push_str(&backslashes);
-            out.push('\\');
-            out.push('[');
-            index = cursor + 1;
+            out.push_str("\\[");
+            index = bracket.strict_add(1);
         } else {
-            out.push(chars[index]);
-            index += 1;
+            out.push(*character);
+            index = index.strict_add(1);
         }
     }
     if out.ends_with('\\') && !out.ends_with("\\\\") {
@@ -911,39 +991,36 @@ pub fn escape(markup: &str) -> String {
     out
 }
 
-// ------------------------------------------------------------------------ highlighters
-
-/// One regex of a `RegexHighlighter`, as a hand-written matcher: from a start position,
-/// the (match end, group start, group end) of the match beginning there, if any.
 type Matcher = fn(&[char], usize) -> Option<(usize, usize, usize)>;
 
-fn dash_word(text: &[char], at: usize, double: bool) -> Option<usize> {
-    let mut cursor = at;
-    let dashes = if double { 2 } else { 1 };
-    for _ in 0..dashes {
-        if text.get(cursor) != Some(&'-') {
-            return None;
-        }
-        cursor += 1;
+fn dash_word(text: &[char], from: usize, double: bool) -> Option<usize> {
+    let prefix: &[char] = if double { &['-', '-'] } else { &['-'] };
+    let start = from.strict_add(prefix.len());
+    if text.get(from..start) != Some(prefix) {
+        return None;
     }
-    let start = cursor;
-    while cursor < text.len() && (py_word(text[cursor]) || (double && text[cursor] == '-')) {
-        cursor += 1;
-    }
-    (cursor > start).then_some(cursor)
+    let keep: fn(char) -> bool = if double {
+        |character| py_word(character) || character == '-'
+    } else {
+        py_word
+    };
+    let end = run_end(text, start, keep);
+    (end > start).then_some(end)
 }
 
-/// `(^|\W)(?P<name>\-\w+)(?![a-zA-Z0-9])` and its `--[\w\-]+` sibling.
 fn dashed(text: &[char], position: usize, double: bool) -> Option<(usize, usize, usize)> {
-    if position == 0 {
-        if let Some(end) = dash_word(text, 0, double) {
-            return Some((end, 0, end));
-        }
+    if position == 0
+        && let Some(end) = dash_word(text, 0, double)
+    {
+        return Some((end, 0, end));
     }
-    if position < text.len() && !py_word(text[position]) {
-        if let Some(end) = dash_word(text, position + 1, double) {
-            return Some((end, position + 1, end));
-        }
+    let word_start = position.strict_add(1);
+    if text
+        .get(position)
+        .is_some_and(|character| !py_word(*character))
+        && let Some(end) = dash_word(text, word_start, double)
+    {
+        return Some((end, word_start, end));
     }
     None
 }
@@ -956,41 +1033,44 @@ fn option(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     dashed(text, position, true)
 }
 
-/// `(?P<types>\<[^\>]+\>)`
 fn types(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     if text.get(position) != Some(&'<') {
         return None;
     }
-    let close = text[position + 1..].iter().position(|c| *c == '>')? + position + 1;
-    (close > position + 1).then_some((close + 1, position, close + 1))
+    let inner = position.strict_add(1);
+    let close = text
+        .get(inner..)?
+        .iter()
+        .position(|character| *character == '>')?
+        .strict_add(inner);
+    let end = close.strict_add(1);
+    (close > inner).then_some((end, position, end))
 }
 
-/// `(?P<usage>Usage: )`
 fn usage(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
-    let needle: Vec<char> = "Usage: ".chars().collect();
-    (text.len() >= position + needle.len() && text[position..position + needle.len()] == needle[..])
-        .then_some((position + needle.len(), position, position + needle.len()))
+    const NEEDLE: [char; 7] = ['U', 's', 'a', 'g', 'e', ':', ' '];
+    let end = position.strict_add(NEEDLE.len());
+    (text.get(position..end) == Some(&NEEDLE[..])).then_some((end, position, end))
 }
 
-/// `^(?P<types_sep>(\[|<))`
 fn types_open(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
-    (position == 0 && matches!(text.first(), Some('[') | Some('<'))).then_some((1, 0, 1))
+    (position == 0 && matches!(text.first(), Some('[' | '<'))).then_some((1, 0, 1))
 }
 
-/// `(?P<types_sep>\|)`
 fn types_bar(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
-    (text.get(position) == Some(&'|')).then_some((position + 1, position, position + 1))
+    let end = position.strict_add(1);
+    (text.get(position) == Some(&'|')).then_some((end, position, end))
 }
 
-/// `(?P<types_sep>(\]|>))(\.\.\.)?$`
 fn types_close(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
-    if !matches!(text.get(position), Some(']') | Some('>')) {
+    if !matches!(text.get(position), Some(']' | '>')) {
         return None;
     }
-    let at_end = |at: usize| at == text.len() || (at + 1 == text.len() && text[at] == '\n');
-    let after = position + 1;
-    if text.len() >= after + 3 && text[after..after + 3] == ['.', '.', '.'] && at_end(after + 3) {
-        return Some((after + 3, position, after));
+    let at_end = |offset: usize| matches!(text.get(offset..), Some([] | ['\n']));
+    let after = position.strict_add(1);
+    let ellipsis_end = after.strict_add(3);
+    if text.get(after..ellipsis_end) == Some(&['.', '.', '.'][..]) && at_end(ellipsis_end) {
+        return Some((ellipsis_end, position, after));
     }
     at_end(after).then_some((after, position, after))
 }
@@ -999,47 +1079,47 @@ fn highlight_regex(text: &mut Text, matcher: Matcher, name: &str) {
     let chars = text.chars.clone();
     let mut position = 0;
     while position <= chars.len() {
-        match matcher(&chars, position) {
-            Some((end, group_start, group_end)) => {
-                if group_end > group_start {
-                    text.spans.push(Span {
-                        start: group_start,
-                        end: group_end,
-                        style: get_style(name),
-                    });
-                }
-                position = if end > position { end } else { position + 1 };
-            }
-            None => position += 1,
+        let next = position.strict_add(1);
+        let found = matcher(&chars, position);
+        if let Some((_, group_start, group_end)) = found
+            && group_end > group_start
+        {
+            text.spans.push(Span {
+                start: group_start,
+                end: group_end,
+                style: get_style(name),
+            });
         }
+        position = found.map_or(next, |(end, _, _)| end.max(next));
     }
 }
 
+#[must_use]
 pub fn option_highlighter(text: &Text) -> Text {
-    let mut text = text.clone();
-    highlight_regex(&mut text, switch, "switch");
-    highlight_regex(&mut text, option, "option");
-    highlight_regex(&mut text, types, "types");
-    highlight_regex(&mut text, usage, "usage");
-    text
+    let mut highlighted = text.clone();
+    highlight_regex(&mut highlighted, switch, "switch");
+    highlight_regex(&mut highlighted, option, "option");
+    highlight_regex(&mut highlighted, types, "types");
+    highlight_regex(&mut highlighted, usage, "usage");
+    highlighted
 }
 
+#[must_use]
 pub fn negative_highlighter(text: &Text) -> Text {
-    let mut text = text.clone();
-    highlight_regex(&mut text, switch, "negative_switch");
-    highlight_regex(&mut text, option, "negative_option");
-    text
+    let mut highlighted = text.clone();
+    highlight_regex(&mut highlighted, switch, "negative_switch");
+    highlight_regex(&mut highlighted, option, "negative_option");
+    highlighted
 }
 
+#[must_use]
 pub fn types_highlighter(text: &Text) -> Text {
-    let mut text = text.clone();
-    highlight_regex(&mut text, types_open, "types_sep");
-    highlight_regex(&mut text, types_bar, "types_sep");
-    highlight_regex(&mut text, types_close, "types_sep");
-    text
+    let mut highlighted = text.clone();
+    highlight_regex(&mut highlighted, types_open, "types_sep");
+    highlight_regex(&mut highlighted, types_bar, "types_sep");
+    highlight_regex(&mut highlighted, types_close, "types_sep");
+    highlighted
 }
-
-// ------------------------------------------------------------------------ segments
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
@@ -1048,12 +1128,13 @@ pub struct Segment {
 }
 
 impl Segment {
-    pub fn new(text: String, style: Option<Style>) -> Segment {
-        Segment { text, style }
+    #[must_use]
+    pub const fn new(text: String, style: Option<Style>) -> Self {
+        Self { text, style }
     }
 
-    fn line() -> Segment {
-        Segment::new("\n".into(), None)
+    fn line() -> Self {
+        Self::new("\n".into(), None)
     }
 
     fn cell_length(&self) -> usize {
@@ -1067,11 +1148,32 @@ fn apply_style(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
     }
     segments
         .into_iter()
-        .map(|s| Segment {
-            style: add(style, s.style),
-            text: s.text,
+        .map(|segment| Segment {
+            style: add(style, segment.style),
+            text: segment.text,
         })
         .collect()
+}
+
+fn crop_line(line: &[Segment], length: usize) -> Vec<Segment> {
+    let mut new_line = Vec::new();
+    let mut so_far = 0_usize;
+    for segment in line {
+        let segment_length = segment.cell_length();
+        if so_far.strict_add(segment_length) >= length {
+            let chars: Vec<char> = segment.text.chars().collect();
+            new_line.push(Segment::new(
+                set_cell_size(&chars, length.strict_sub(so_far))
+                    .into_iter()
+                    .collect(),
+                segment.style,
+            ));
+            break;
+        }
+        new_line.push(segment.clone());
+        so_far = so_far.strict_add(segment_length);
+    }
+    new_line
 }
 
 fn adjust_line_length(
@@ -1080,59 +1182,49 @@ fn adjust_line_length(
     style: Option<Style>,
     pad: bool,
 ) -> Vec<Segment> {
-    let line_length: usize = line.iter().map(Segment::cell_length).sum();
-    if line_length < length {
-        let mut new_line = line.to_vec();
-        if pad {
-            new_line.push(Segment::new(" ".repeat(length - line_length), style));
-        }
-        new_line
-    } else if line_length > length {
-        let mut new_line = Vec::new();
-        let mut so_far = 0;
-        for segment in line {
-            let segment_length = segment.cell_length();
-            if so_far + segment_length < length {
-                new_line.push(segment.clone());
-                so_far += segment_length;
-            } else {
-                let chars: Vec<char> = segment.text.chars().collect();
+    let line_length = line_length(line);
+    match line_length.cmp(&length) {
+        Ordering::Less => {
+            let mut new_line = line.to_vec();
+            if pad {
                 new_line.push(Segment::new(
-                    set_cell_size(&chars, length - so_far).into_iter().collect(),
-                    segment.style,
+                    " ".repeat(length.strict_sub(line_length)),
+                    style,
                 ));
-                break;
             }
+            new_line
         }
-        new_line
-    } else {
-        line.to_vec()
+        Ordering::Greater => crop_line(line, length),
+        Ordering::Equal => line.to_vec(),
     }
 }
 
-/// `Segment.split_lines_terminator`: lines, each with whether a newline ended it.
+fn split_segment(segment: Segment, line: &mut Vec<Segment>, lines: &mut Vec<(Vec<Segment>, bool)>) {
+    if !segment.text.contains('\n') {
+        line.push(segment);
+        return;
+    }
+    let mut rest = segment.text.as_str();
+    while !rest.is_empty() {
+        let (part, newline, remainder) = match rest.split_once('\n') {
+            Some((part, remainder)) => (part, true, remainder),
+            None => (rest, false, ""),
+        };
+        if !part.is_empty() {
+            line.push(Segment::new(part.to_owned(), segment.style));
+        }
+        if newline {
+            lines.push((mem::take(line), true));
+        }
+        rest = remainder;
+    }
+}
+
 fn split_lines_terminator(segments: Vec<Segment>) -> Vec<(Vec<Segment>, bool)> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
     for segment in segments {
-        if segment.text.contains('\n') {
-            let mut rest = segment.text.as_str();
-            while !rest.is_empty() {
-                let (part, newline, remainder) = match rest.find('\n') {
-                    Some(i) => (&rest[..i], true, &rest[i + 1..]),
-                    None => (rest, false, ""),
-                };
-                if !part.is_empty() {
-                    line.push(Segment::new(part.to_string(), segment.style));
-                }
-                if newline {
-                    lines.push((std::mem::take(&mut line), true));
-                }
-                rest = remainder;
-            }
-        } else {
-            line.push(segment);
-        }
+        split_segment(segment, &mut line, &mut lines);
     }
     if !line.is_empty() {
         lines.push((line, false));
@@ -1155,7 +1247,7 @@ fn split_and_crop_lines(
 fn set_shape(lines: &[Vec<Segment>], width: usize, height: usize) -> Vec<Vec<Segment>> {
     let mut shaped: Vec<Vec<Segment>> = lines
         .iter()
-        .map(|l| adjust_line_length(l, width, None, true))
+        .map(|line| adjust_line_length(line, width, None, true))
         .collect();
     while shaped.len() < height {
         shaped.push(vec![Segment::new(" ".repeat(width), None)]);
@@ -1167,8 +1259,6 @@ fn line_length(line: &[Segment]) -> usize {
     line.iter().map(Segment::cell_length).sum()
 }
 
-// ------------------------------------------------------------------------ renderables
-
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
     pub max_width: usize,
@@ -1178,8 +1268,8 @@ pub struct Options {
 }
 
 impl Options {
-    fn width(self, width: usize) -> Options {
-        Options {
+    const fn width(self, width: usize) -> Self {
+        Self {
             max_width: width,
             ..self
         }
@@ -1196,8 +1286,9 @@ pub struct Column {
 }
 
 impl Column {
-    pub fn new() -> Column {
-        Column {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
             width: None,
             ratio: None,
             no_wrap: false,
@@ -1209,7 +1300,7 @@ impl Column {
 
 impl Default for Column {
     fn default() -> Self {
-        Column::new()
+        Self::new()
     }
 }
 
@@ -1217,32 +1308,36 @@ impl Default for Column {
 pub struct Table {
     pub columns: Vec<Column>,
     pub rows: usize,
-    /// (top, right, bottom, left)
     pub padding: (usize, usize, usize, usize),
     pub collapse_padding: bool,
-    pub pad_edge: bool,
     pub expand: bool,
 }
 
+type RenderedCell = (usize, Option<Style>, Vec<Vec<Segment>>);
+
+fn blank_cell() -> Renderable {
+    Renderable::Text(Text::new("", None))
+}
+
 impl Table {
-    pub fn new(expand: bool) -> Table {
-        Table {
+    #[must_use]
+    pub const fn new(expand: bool) -> Self {
+        Self {
             columns: Vec::new(),
             rows: 0,
             padding: (0, 1, 0, 1),
             collapse_padding: false,
-            pad_edge: false,
             expand,
         }
     }
 
-    pub fn grid() -> Table {
-        Table {
+    #[must_use]
+    pub const fn grid() -> Self {
+        Self {
             columns: Vec::new(),
             rows: 0,
             padding: (0, 1, 0, 1),
             collapse_padding: true,
-            pad_edge: false,
             expand: false,
         }
     }
@@ -1251,79 +1346,83 @@ impl Table {
         for (index, cell) in cells.into_iter().enumerate() {
             if index == self.columns.len() {
                 let mut column = Column::new();
-                column.cells = (0..self.rows)
-                    .map(|_| Renderable::Text(Text::new("", None)))
-                    .collect();
+                column.cells = iter::repeat_with(blank_cell).take(self.rows).collect();
                 self.columns.push(column);
             }
-            self.columns[index]
-                .cells
-                .push(cell.unwrap_or_else(|| Renderable::Text(Text::new("", None))));
+            if let Some(column) = self.columns.get_mut(index) {
+                column.cells.push(cell.unwrap_or_else(blank_cell));
+            }
         }
-        let rows = self.rows + 1;
+        let rows = self.rows.strict_add(1);
         for column in &mut self.columns {
             while column.cells.len() < rows {
-                column.cells.push(Renderable::Text(Text::new("", None)));
+                column.cells.push(blank_cell());
             }
         }
         self.rows = rows;
     }
 
-    fn padding_width(&self, index: usize) -> usize {
+    const fn padding_width(&self, index: usize) -> usize {
         let (_, mut right, _, mut left) = self.padding;
         if self.collapse_padding {
             left = 0;
             right = right.abs_diff(left);
         }
-        if !self.pad_edge {
-            if index == 0 {
-                left = 0;
+        if index == 0 {
+            left = 0;
+        }
+        if index.strict_add(1) == self.columns.len() {
+            right = 0;
+        }
+        left.strict_add(right)
+    }
+
+    const fn cell_padding(
+        &self,
+        (first_column, last_column): (bool, bool),
+        (first_row, last_row): (bool, bool),
+    ) -> (usize, usize, usize, usize) {
+        let (mut top, mut right, mut bottom, mut left) = self.padding;
+        if self.collapse_padding {
+            if !first_column {
+                left = left.saturating_sub(right);
             }
-            if index == self.columns.len() - 1 {
-                right = 0;
+            if !last_row {
+                bottom = top.saturating_sub(bottom);
             }
         }
-        left + right
+        if first_column {
+            left = 0;
+        }
+        if last_column {
+            right = 0;
+        }
+        if first_row {
+            top = 0;
+        }
+        if last_row {
+            bottom = 0;
+        }
+        (top, right, bottom, left)
     }
 
     fn cells(&self, index: usize) -> Vec<Renderable> {
-        let column = &self.columns[index];
-        let first_column = index == 0;
-        let last_column = index == self.columns.len() - 1;
+        let Some(column) = self.columns.get(index) else {
+            return Vec::new();
+        };
+        let column_edges = (index == 0, index.strict_add(1) == self.columns.len());
         let count = column.cells.len();
         column
             .cells
             .iter()
             .enumerate()
             .map(|(row, cell)| {
-                let (mut top, mut right, mut bottom, mut left) = self.padding;
-                let (first_row, last_row) = (row == 0, row == count - 1);
-                if self.collapse_padding {
-                    if !first_column {
-                        left = left.saturating_sub(right);
-                    }
-                    if !last_row {
-                        bottom = top.saturating_sub(bottom);
-                    }
-                }
-                if !self.pad_edge {
-                    if first_column {
-                        left = 0;
-                    }
-                    if last_column {
-                        right = 0;
-                    }
-                    if first_row {
-                        top = 0;
-                    }
-                    if last_row {
-                        bottom = 0;
-                    }
-                }
+                let row_edges = (row == 0, row.strict_add(1) == count);
                 if self.padding == (0, 0, 0, 0) {
                     cell.clone()
                 } else {
-                    Renderable::Padding(Box::new(cell.clone()), (top, right, bottom, left))
+                    let padding = self.cell_padding(column_edges, row_edges);
+                    Renderable::Padding(Box::new(cell.clone()), padding)
                 }
             })
             .collect()
@@ -1335,84 +1434,165 @@ impl Table {
             return (0, 0);
         }
         let padding_width = self.padding_width(index);
-        if let Some(width) = self.columns[index].width {
-            let w = width + padding_width;
-            return (w.min(max_width), w.min(max_width));
+        if let Some(width) = self.columns.get(index).and_then(|column| column.width) {
+            let padded = width.strict_add(padding_width).min(max_width);
+            return (padded, padded);
         }
         let measurements: Vec<(usize, usize)> = self
             .cells(index)
             .iter()
-            .map(|c| measure(options, c))
+            .map(|cell| measure(options, cell))
             .collect();
-        let minimum = measurements.iter().map(|m| m.0).max().unwrap_or(1);
-        let maximum = measurements.iter().map(|m| m.1).max().unwrap_or(max_width);
+        let minimum = measurements.iter().map(|range| range.0).max().unwrap_or(1);
+        let maximum = measurements
+            .iter()
+            .map(|range| range.1)
+            .max()
+            .unwrap_or(max_width);
         (minimum.min(max_width), maximum.min(max_width))
+    }
+
+    fn ratio_widths(&self, max_width: usize, ranges: &[(usize, usize)], widths: &mut [usize]) {
+        let ratios: Vec<usize> = self
+            .columns
+            .iter()
+            .filter_map(|column| column.ratio)
+            .collect();
+        if !ratios.iter().any(|ratio| *ratio != 0) {
+            return;
+        }
+        let fixed: usize = self
+            .columns
+            .iter()
+            .zip(ranges)
+            .map(|(column, range)| if column.ratio.is_some() { 0 } else { range.1 })
+            .sum();
+        let flex_minimum: Vec<usize> = self
+            .columns
+            .iter()
+            .enumerate()
+            .filter(|(_, column)| column.ratio.is_some())
+            .map(|(index, column)| {
+                column
+                    .width
+                    .unwrap_or(1)
+                    .strict_add(self.padding_width(index))
+            })
+            .collect();
+        let flexible_width = signed(max_width).strict_sub(signed(fixed));
+        let mut flex_widths =
+            ratio_distribute(flexible_width, &ratios, Some(&flex_minimum)).into_iter();
+        for (width, column) in widths.iter_mut().zip(&self.columns) {
+            if column.ratio.is_some()
+                && let Some(flex_width) = flex_widths.next()
+            {
+                *width = unsigned(flex_width);
+            }
+        }
+    }
+
+    fn fit_widths(&self, options: Options, widths: Vec<usize>) -> (Vec<usize>, usize) {
+        let max_width = options.max_width;
+        let wrapable: Vec<bool> = self
+            .columns
+            .iter()
+            .map(|column| column.width.is_none() && !column.no_wrap)
+            .collect();
+        let mut fitted = collapse_widths(widths, &wrapable, max_width);
+        let mut table_width: usize = fitted.iter().sum();
+        if table_width > max_width {
+            let excess = table_width.strict_sub(max_width);
+            fitted = ratio_reduce(excess, &vec![1; fitted.len()], &fitted, &fitted);
+            table_width = fitted.iter().sum();
+        }
+        let measured = fitted
+            .iter()
+            .enumerate()
+            .map(|(index, width)| self.measure_column(options.width(*width), index).1)
+            .collect();
+        (measured, table_width)
     }
 
     fn calculate_column_widths(&self, options: Options) -> Vec<usize> {
         let max_width = options.max_width;
         let ranges: Vec<(usize, usize)> = (0..self.columns.len())
-            .map(|i| self.measure_column(options, i))
+            .map(|index| self.measure_column(options, index))
             .collect();
         let mut widths: Vec<usize> = ranges
             .iter()
-            .map(|r| if r.1 == 0 { 1 } else { r.1 })
+            .map(|range| if range.1 == 0 { 1 } else { range.1 })
             .collect();
         if self.expand {
-            let ratios: Vec<usize> = self.columns.iter().filter_map(|c| c.ratio).collect();
-            if ratios.iter().any(|r| *r != 0) {
-                let fixed: Vec<usize> = self
-                    .columns
-                    .iter()
-                    .zip(&ranges)
-                    .map(|(c, r)| if c.ratio.is_some() { 0 } else { r.1 })
-                    .collect();
-                let flex_minimum: Vec<usize> = self
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, c)| c.ratio.is_some())
-                    .map(|(i, c)| c.width.unwrap_or(1) + self.padding_width(i))
-                    .collect();
-                let flexible_width = max_width as isize - fixed.iter().sum::<usize>() as isize;
-                let flex_widths = ratio_distribute(flexible_width, &ratios, Some(&flex_minimum));
-                let mut iter = flex_widths.into_iter();
-                for (index, column) in self.columns.iter().enumerate() {
-                    if column.ratio.is_some() {
-                        widths[index] = (fixed[index] as isize + iter.next().unwrap()) as usize;
-                    }
-                }
-            }
+            self.ratio_widths(max_width, &ranges, &mut widths);
         }
         let mut table_width: usize = widths.iter().sum();
         if table_width > max_width {
-            let wrapable: Vec<bool> = self
-                .columns
-                .iter()
-                .map(|c| c.width.is_none() && !c.no_wrap)
-                .collect();
-            widths = collapse_widths(widths, &wrapable, max_width);
-            table_width = widths.iter().sum();
-            if table_width > max_width {
-                let excess = table_width - max_width;
-                widths = ratio_reduce(excess, &vec![1; widths.len()], &widths.clone(), &widths);
-                table_width = widths.iter().sum();
-            }
-            widths = widths
-                .iter()
-                .enumerate()
-                .map(|(i, w)| self.measure_column(options.width(*w), i).1)
-                .collect();
+            (widths, table_width) = self.fit_widths(options, widths);
         }
         if table_width < max_width && self.expand {
-            let pad_widths = ratio_distribute((max_width - table_width) as isize, &widths, None);
+            let spare = signed(max_width.strict_sub(table_width));
+            let pad_widths = ratio_distribute(spare, &widths, None);
             widths = widths
                 .iter()
                 .zip(pad_widths)
-                .map(|(w, p)| (*w as isize + p) as usize)
+                .map(|(width, pad)| unsigned(signed(*width).strict_add(pad)))
                 .collect();
         }
         widths
+    }
+
+    fn render_row(
+        &self,
+        row: usize,
+        widths: &[usize],
+        columns_cells: &[Vec<Renderable>],
+    ) -> Vec<Segment> {
+        let cells: Vec<RenderedCell> = widths
+            .iter()
+            .zip(&self.columns)
+            .zip(columns_cells)
+            .filter_map(|((width, column), column_cells)| {
+                let cell_options = Options {
+                    max_width: *width,
+                    justify: Some(Justify::Left),
+                    overflow: Some(Overflow::Ellipsis),
+                    no_wrap: column.no_wrap,
+                };
+                let cell = column_cells.get(row)?;
+                Some((
+                    *width,
+                    column.style,
+                    render_lines(cell, cell_options, column.style, true),
+                ))
+            })
+            .collect();
+        let row_height = cells
+            .iter()
+            .map(|(_, _, lines)| lines.len())
+            .max()
+            .unwrap_or(0);
+        let height = row_height.max(1);
+        let shaped: Vec<Vec<Vec<Segment>>> = cells
+            .into_iter()
+            .map(|(width, style, mut lines)| {
+                while lines.len() < row_height {
+                    lines.push(vec![Segment::new(" ".repeat(width), style)]);
+                }
+                set_shape(&lines, width, height)
+            })
+            .collect();
+        let mut segments = Vec::new();
+        for line_no in 0..height {
+            segments.extend(
+                shaped
+                    .iter()
+                    .filter_map(|cell| cell.get(line_no))
+                    .flatten()
+                    .cloned(),
+            );
+            segments.push(Segment::line());
+        }
+        segments
     }
 
     fn render(&self, options: Options) -> Vec<Segment> {
@@ -1420,86 +1600,87 @@ impl Table {
             return vec![Segment::line()];
         }
         let widths = self.calculate_column_widths(options);
-        let columns_cells: Vec<Vec<Renderable>> =
-            (0..self.columns.len()).map(|i| self.cells(i)).collect();
-        let mut segments = Vec::new();
-        #[allow(clippy::needless_range_loop)]
-        for row in 0..self.rows {
-            let mut cells: Vec<Vec<Vec<Segment>>> = Vec::new();
-            for (index, width) in widths.iter().enumerate() {
-                let column = &self.columns[index];
-                let cell_options = Options {
-                    max_width: *width,
-                    justify: Some(Justify::Left),
-                    overflow: Some(Overflow::Ellipsis),
-                    no_wrap: column.no_wrap,
-                };
-                cells.push(render_lines(
-                    &columns_cells[index][row],
-                    cell_options,
-                    column.style,
-                    true,
-                ));
-            }
-            let row_height = cells.iter().map(|c| c.len()).max().unwrap_or(0);
-            let height = row_height.max(1);
-            let shaped: Vec<Vec<Vec<Segment>>> = cells
-                .iter()
-                .enumerate()
-                .map(|(index, lines)| {
-                    let mut lines = lines.clone();
-                    while lines.len() < row_height {
-                        lines.push(vec![Segment::new(
-                            " ".repeat(widths[index]),
-                            self.columns[index].style,
-                        )]);
-                    }
-                    set_shape(&lines, widths[index], height)
-                })
-                .collect();
-            for line_no in 0..height {
-                for cell in &shaped {
-                    segments.extend(cell[line_no].iter().cloned());
-                }
-                segments.push(Segment::line());
-            }
-        }
-        segments
+        let columns_cells: Vec<Vec<Renderable>> = (0..self.columns.len())
+            .map(|index| self.cells(index))
+            .collect();
+        (0..self.rows)
+            .flat_map(|row| self.render_row(row, &widths, &columns_cells))
+            .collect()
+    }
+}
+
+fn signed(value: usize) -> isize {
+    isize::try_from(value).unwrap_or(isize::MAX)
+}
+
+fn unsigned(value: isize) -> usize {
+    usize::try_from(value).unwrap_or(0)
+}
+
+fn div_round_half_even(numerator: usize, denominator: usize) -> usize {
+    let quotient = numerator.strict_div(denominator);
+    let twice_remainder = numerator.strict_rem(denominator).strict_mul(2);
+    let round_up = match twice_remainder.cmp(&denominator) {
+        Ordering::Greater => true,
+        Ordering::Equal => quotient.strict_rem(2) == 1,
+        Ordering::Less => false,
+    };
+    if round_up {
+        quotient.strict_add(1)
+    } else {
+        quotient
+    }
+}
+
+const fn div_ceil_signed(numerator: isize, denominator: isize) -> isize {
+    let floor = numerator.div_euclid(denominator);
+    if numerator.rem_euclid(denominator) == 0 {
+        floor
+    } else {
+        floor.strict_add(1)
     }
 }
 
 fn collapse_widths(mut widths: Vec<usize>, wrapable: &[bool], max_width: usize) -> Vec<usize> {
+    if !wrapable.iter().any(|wraps| *wraps) {
+        return widths;
+    }
     let mut total_width: usize = widths.iter().sum();
-    let mut excess_width = total_width as isize - max_width as isize;
-    if wrapable.iter().any(|w| *w) {
-        while total_width != 0 && excess_width > 0 {
-            let max_column = widths
-                .iter()
-                .zip(wrapable)
-                .filter(|(_, w)| **w)
-                .map(|(w, _)| *w)
-                .max()
-                .unwrap();
-            let second_max_column = widths
-                .iter()
-                .zip(wrapable)
-                .map(|(w, a)| if *a && *w != max_column { *w } else { 0 })
-                .max()
-                .unwrap_or(0);
-            let column_difference = max_column - second_max_column;
-            let ratios: Vec<usize> = widths
-                .iter()
-                .zip(wrapable)
-                .map(|(w, a)| usize::from(*w == max_column && *a))
-                .collect();
-            if !ratios.iter().any(|r| *r != 0) || column_difference == 0 {
-                break;
-            }
-            let max_reduce = vec![(excess_width as usize).min(column_difference); widths.len()];
-            widths = ratio_reduce(excess_width as usize, &ratios, &max_reduce, &widths);
-            total_width = widths.iter().sum();
-            excess_width = total_width as isize - max_width as isize;
+    while total_width != 0 && total_width > max_width {
+        let excess_width = total_width.strict_sub(max_width);
+        let Some(max_column) = widths
+            .iter()
+            .zip(wrapable)
+            .filter(|(_, wraps)| **wraps)
+            .map(|(width, _)| *width)
+            .max()
+        else {
+            break;
+        };
+        let second_max_column = widths
+            .iter()
+            .zip(wrapable)
+            .map(|(width, wraps)| {
+                if *wraps && *width != max_column {
+                    *width
+                } else {
+                    0
+                }
+            })
+            .max()
+            .unwrap_or(0);
+        let column_difference = max_column.strict_sub(second_max_column);
+        let ratios: Vec<usize> = widths
+            .iter()
+            .zip(wrapable)
+            .map(|(width, wraps)| usize::from(*width == max_column && *wraps))
+            .collect();
+        if !ratios.iter().any(|ratio| *ratio != 0) || column_difference == 0 {
+            break;
         }
+        let max_reduce = vec![excess_width.min(column_difference); widths.len()];
+        widths = ratio_reduce(excess_width, &ratios, &max_reduce, &widths);
+        total_width = widths.iter().sum();
     }
     widths
 }
@@ -1510,25 +1691,24 @@ fn ratio_reduce(
     maximums: &[usize],
     values: &[usize],
 ) -> Vec<usize> {
-    let ratios: Vec<usize> = ratios
+    let live_ratios: Vec<usize> = ratios
         .iter()
         .zip(maximums)
-        .map(|(r, m)| if *m != 0 { *r } else { 0 })
+        .map(|(ratio, maximum)| if *maximum == 0 { 0 } else { *ratio })
         .collect();
-    let mut total_ratio: usize = ratios.iter().sum();
+    let mut total_ratio: usize = live_ratios.iter().sum();
     if total_ratio == 0 {
         return values.to_vec();
     }
-    let mut total_remaining = total as isize;
+    let mut total_remaining = total;
     let mut result = Vec::new();
-    for ((ratio, maximum), value) in ratios.iter().zip(maximums).zip(values) {
+    for ((ratio, maximum), value) in live_ratios.iter().zip(maximums).zip(values) {
         if *ratio != 0 && total_ratio > 0 {
-            let share = ((*ratio as isize * total_remaining) as f64 / total_ratio as f64)
-                .round_ties_even() as isize;
-            let distributed = (*maximum as isize).min(share);
-            result.push((*value as isize - distributed) as usize);
-            total_remaining -= distributed;
-            total_ratio -= ratio;
+            let share = div_round_half_even(ratio.strict_mul(total_remaining), total_ratio);
+            let distributed = (*maximum).min(share);
+            result.push(value.strict_sub(distributed));
+            total_remaining = total_remaining.strict_sub(distributed);
+            total_ratio = total_ratio.strict_sub(*ratio);
         } else {
             result.push(*value);
         }
@@ -1537,30 +1717,33 @@ fn ratio_reduce(
 }
 
 fn ratio_distribute(total: isize, ratios: &[usize], minimums: Option<&[usize]>) -> Vec<isize> {
-    let ratios: Vec<usize> = match minimums {
-        Some(minimums) => ratios
+    let zeros = vec![0; ratios.len()];
+    let given_minimums = minimums.unwrap_or(&zeros);
+    let live_ratios: Vec<usize> = if minimums.is_some() {
+        ratios
             .iter()
-            .zip(minimums)
-            .map(|(r, m)| if *m != 0 { *r } else { 0 })
-            .collect(),
-        None => ratios.to_vec(),
+            .zip(given_minimums)
+            .map(|(ratio, minimum)| if *minimum == 0 { 0 } else { *ratio })
+            .collect()
+    } else {
+        ratios.to_vec()
     };
-    let mut total_ratio: usize = ratios.iter().sum();
+    let mut total_ratio: usize = live_ratios.iter().sum();
     let mut total_remaining = total;
     let mut distributed_total = Vec::new();
-    let zeros = vec![0; ratios.len()];
-    let minimums = minimums.unwrap_or(&zeros);
-    for (ratio, minimum) in ratios.iter().zip(minimums) {
+    for (ratio, minimum) in live_ratios.iter().zip(given_minimums) {
         let distributed = if total_ratio > 0 {
-            (*minimum as isize).max(
-                ((*ratio as isize * total_remaining) as f64 / total_ratio as f64).ceil() as isize,
-            )
+            let share = div_ceil_signed(
+                signed(*ratio).strict_mul(total_remaining),
+                signed(total_ratio),
+            );
+            signed(*minimum).max(share)
         } else {
             total_remaining
         };
         distributed_total.push(distributed);
-        total_ratio -= ratio;
-        total_remaining -= distributed;
+        total_ratio = total_ratio.strict_sub(*ratio);
+        total_remaining = total_remaining.strict_sub(distributed);
     }
     distributed_total
 }
@@ -1568,14 +1751,11 @@ fn ratio_distribute(total: isize, ratios: &[usize], minimums: Option<&[usize]>) 
 #[derive(Clone, Debug)]
 pub enum Renderable {
     Text(Text),
-    /// (top, right, bottom, left); always `expand=True`.
-    Padding(Box<Renderable>, (usize, usize, usize, usize)),
-    Columns(Vec<Renderable>),
-    /// `@group()`: renders each in turn, measured as a whole.
-    Group(Vec<Renderable>),
-    /// `Align(renderable, "left", pad=False)`.
-    AlignLeft(Box<Renderable>),
-    Constrain(Box<Renderable>, usize),
+    Padding(Box<Self>, (usize, usize, usize, usize)),
+    Columns(Vec<Self>),
+    Group(Vec<Self>),
+    AlignLeft(Box<Self>),
+    Constrain(Box<Self>, usize),
     Table(Table),
     Panel(Panel),
 }
@@ -1587,6 +1767,18 @@ pub struct Panel {
     pub border_style: Option<Style>,
 }
 
+fn measure_padding(options: Options, inner: &Renderable, extra: usize) -> (usize, usize) {
+    let max_width = options.max_width;
+    if max_width <= extra {
+        return (max_width, max_width);
+    }
+    let (low, high) = measurement_get(options, inner);
+    (
+        low.strict_add(extra).min(max_width),
+        high.strict_add(extra).min(max_width),
+    )
+}
+
 fn measurement_get(options: Options, renderable: &Renderable) -> (usize, usize) {
     let max_width = options.max_width;
     if max_width < 1 {
@@ -1594,110 +1786,113 @@ fn measurement_get(options: Options, renderable: &Renderable) -> (usize, usize) 
     }
     let raw = match renderable {
         Renderable::Columns(_) | Renderable::Table(_) | Renderable::Panel(_) => {
-            return (0, max_width)
+            return (0, max_width);
         }
         Renderable::Text(text) => text.measure(),
         Renderable::Padding(inner, (_, right, _, left)) => {
-            let extra = left + right;
-            if max_width < extra + 1 {
-                (max_width, max_width)
-            } else {
-                let (lo, hi) = measurement_get(options, inner);
-                ((lo + extra).min(max_width), (hi + extra).min(max_width))
-            }
+            measure_padding(options, inner, left.strict_add(*right))
         }
-        Renderable::Group(items) => {
-            if items.is_empty() {
-                (0, 0)
-            } else {
-                let ms: Vec<(usize, usize)> =
-                    items.iter().map(|i| measurement_get(options, i)).collect();
-                (
-                    ms.iter().map(|m| m.0).max().unwrap(),
-                    ms.iter().map(|m| m.1).max().unwrap(),
-                )
-            }
-        }
+        Renderable::Group(items) => items
+            .iter()
+            .map(|item| measurement_get(options, item))
+            .fold((0, 0), |(low, high), (item_lo, item_hi)| {
+                (low.max(item_lo), high.max(item_hi))
+            }),
         Renderable::AlignLeft(inner) => measurement_get(options, inner),
         Renderable::Constrain(inner, width) => measurement_get(options.width(*width), inner),
     };
-    // normalize, with_maximum, guard, normalize
-    let normalize = |(lo, hi): (usize, usize)| (lo.min(hi), hi.max(lo.min(hi)));
-    let (lo, hi) = normalize(raw);
-    let (lo, hi) = (lo.min(max_width), hi.min(max_width));
-    if hi < 1 {
+    let normalize = |(low, high): (usize, usize)| (low.min(high), high.max(low.min(high)));
+    let (low, high) = normalize(raw);
+    let (clamped_lo, clamped_hi) = (low.min(max_width), high.min(max_width));
+    if clamped_hi < 1 {
         return (0, 0);
     }
-    normalize((lo, hi))
+    normalize((clamped_lo, clamped_hi))
 }
 
 fn measure(options: Options, renderable: &Renderable) -> (usize, usize) {
     measurement_get(options, renderable)
 }
 
+fn render_text(text: &Text, options: Options) -> Vec<Segment> {
+    let justify = text.justify.or(options.justify).unwrap_or(Justify::Default);
+    let overflow = text.overflow.or(options.overflow).unwrap_or(Overflow::Fold);
+    let no_wrap = text.no_wrap.unwrap_or(options.no_wrap);
+    let lines = text.wrap(options.max_width, justify, overflow, no_wrap);
+    let joined = Text::join(&Text::new("\n", None), &lines);
+    joined.render(&text.end)
+}
+
+fn render_padding(
+    inner: &Renderable,
+    (top, right, bottom, left): (usize, usize, usize, usize),
+    options: Options,
+) -> Vec<Segment> {
+    let width = options.max_width;
+    let inner_options = options.width(width.saturating_sub(left.strict_add(right)));
+    let lines = render_lines(inner, inner_options, None, true);
+    let blank = Segment::new(format!("{}\n", " ".repeat(width)), None);
+    let mut segments = vec![blank.clone(); top];
+    for line in lines {
+        if left > 0 {
+            segments.push(Segment::new(" ".repeat(left), None));
+        }
+        segments.extend(line);
+        if right > 0 {
+            segments.push(Segment::new(" ".repeat(right), None));
+        }
+        segments.push(Segment::line());
+    }
+    segments.extend(iter::repeat_n(blank, bottom));
+    segments
+}
+
+fn render_align_left(inner: &Renderable, options: Options) -> Vec<Segment> {
+    let width = measure(options, inner).1;
+    let rendered = render(
+        &Renderable::Constrain(Box::new(inner.clone()), width),
+        options,
+    );
+    let lines: Vec<Vec<Segment>> = split_lines_terminator(rendered)
+        .into_iter()
+        .map(|(line, _)| line)
+        .collect();
+    let shape_width = lines
+        .iter()
+        .map(|line| line_length(line))
+        .max()
+        .unwrap_or(0);
+    let mut segments = Vec::new();
+    for line in set_shape(&lines, shape_width, lines.len()) {
+        segments.extend(line);
+        segments.push(Segment::line());
+    }
+    segments
+}
+
+#[must_use]
 pub fn render(renderable: &Renderable, options: Options) -> Vec<Segment> {
     if options.max_width < 1 {
         return Vec::new();
     }
     match renderable {
-        Renderable::Text(text) => {
-            let justify = text.justify.or(options.justify).unwrap_or(Justify::Default);
-            let overflow = text.overflow.or(options.overflow).unwrap_or(Overflow::Fold);
-            let no_wrap = text.no_wrap.unwrap_or(options.no_wrap);
-            let lines = text.wrap(options.max_width, justify, overflow, no_wrap);
-            let joined = Text::join(&Text::new("\n", None), &lines);
-            joined.render(&text.end)
-        }
-        Renderable::Padding(inner, (top, right, bottom, left)) => {
-            let width = options.max_width;
-            let inner_options = options.width(width.saturating_sub(left + right));
-            let lines = render_lines(inner, inner_options, None, true);
-            let mut segments = Vec::new();
-            let blank = Segment::new(format!("{}\n", " ".repeat(width)), None);
-            for _ in 0..*top {
-                segments.push(blank.clone());
-            }
-            for line in lines {
-                if *left > 0 {
-                    segments.push(Segment::new(" ".repeat(*left), None));
-                }
-                segments.extend(line);
-                if *right > 0 {
-                    segments.push(Segment::new(" ".repeat(*right), None));
-                }
-                segments.push(Segment::line());
-            }
-            for _ in 0..*bottom {
-                segments.push(blank.clone());
-            }
-            segments
-        }
-        Renderable::Group(items) => items.iter().flat_map(|i| render(i, options)).collect(),
+        Renderable::Text(text) => render_text(text, options),
+        Renderable::Padding(inner, padding) => render_padding(inner, *padding, options),
+        Renderable::Group(items) => items
+            .iter()
+            .flat_map(|item| render(item, options))
+            .collect(),
         Renderable::Constrain(inner, width) => {
             render(inner, options.width((*width).min(options.max_width)))
         }
-        Renderable::AlignLeft(inner) => {
-            let width = measure(options, inner).1;
-            let rendered = render(&Renderable::Constrain(inner.clone(), width), options);
-            let lines: Vec<Vec<Segment>> = split_lines_terminator(rendered)
-                .into_iter()
-                .map(|(l, _)| l)
-                .collect();
-            let shape_width = lines.iter().map(|l| line_length(l)).max().unwrap_or(0);
-            let lines = set_shape(&lines, shape_width, lines.len());
-            let mut segments = Vec::new();
-            for line in lines {
-                segments.extend(line);
-                segments.push(Segment::line());
-            }
-            segments
-        }
+        Renderable::AlignLeft(inner) => render_align_left(inner, options),
         Renderable::Columns(items) => render_columns(items, options),
         Renderable::Table(table) => table.render(options),
         Renderable::Panel(panel) => render_panel(panel, options),
     }
 }
 
+#[must_use]
 pub fn render_lines(
     renderable: &Renderable,
     options: Options,
@@ -1708,123 +1903,151 @@ pub fn render_lines(
     split_and_crop_lines(segments, options.max_width, style, pad)
 }
 
+const WIDTH_PADDING: usize = 1;
+
+const fn row_padding(count: usize, columns: usize) -> usize {
+    if count.is_multiple_of(columns) {
+        0
+    } else {
+        columns.strict_sub(count.strict_rem(columns))
+    }
+}
+
+fn overflowing_count(widths_of: &[usize], column_count: usize, max_width: usize) -> Option<usize> {
+    let mut widths: BTreeMap<usize, usize> = BTreeMap::new();
+    let mut column_no = 0_usize;
+    let padding = iter::repeat_n(0, row_padding(widths_of.len(), column_count));
+    for renderable_width in widths_of.iter().copied().chain(padding) {
+        let entry = widths.entry(column_no).or_insert(0);
+        *entry = (*entry).max(renderable_width);
+        let gaps = WIDTH_PADDING.strict_mul(widths.len().strict_sub(1));
+        let total_width = widths.values().sum::<usize>().strict_add(gaps);
+        if total_width > max_width {
+            return Some(widths.len().strict_sub(1));
+        }
+        column_no = column_no.strict_add(1).strict_rem(column_count);
+    }
+    None
+}
+
 fn render_columns(items: &[Renderable], options: Options) -> Vec<Segment> {
     if items.is_empty() {
         return Vec::new();
     }
-    let width_padding = 1;
-    let max_width = options.max_width;
-    let widths_of: Vec<usize> = items.iter().map(|r| measure(options, r).1).collect();
+    let widths_of: Vec<usize> = items.iter().map(|item| measure(options, item).1).collect();
     let mut column_count = items.len();
-    let cells_for = |column_count: usize| -> Vec<(usize, Option<&Renderable>)> {
-        let mut cells: Vec<(usize, Option<&Renderable>)> = widths_of
-            .iter()
-            .copied()
-            .zip(items.iter().map(Some))
-            .collect();
-        if !items.len().is_multiple_of(column_count) {
-            for _ in 0..column_count - items.len() % column_count {
-                cells.push((0, None));
-            }
-        }
-        cells
-    };
     while column_count > 1 {
-        let mut widths: std::collections::BTreeMap<usize, usize> =
-            std::collections::BTreeMap::new();
-        let mut column_no = 0;
-        let mut broke = false;
-        for (renderable_width, _) in cells_for(column_count) {
-            let entry = widths.entry(column_no).or_insert(0);
-            *entry = (*entry).max(renderable_width);
-            let total_width = widths.values().sum::<usize>() + width_padding * (widths.len() - 1);
-            if total_width > max_width {
-                column_count = widths.len() - 1;
-                broke = true;
-                break;
-            }
-            column_no = (column_no + 1) % column_count;
-        }
-        if !broke {
-            break;
+        match overflowing_count(&widths_of, column_count, options.max_width) {
+            Some(fewer) => column_count = fewer,
+            None => break,
         }
     }
-    let column_count = column_count.max(1);
+    let per_row = column_count.max(1);
+    let mut cells: Vec<Option<Renderable>> = items.iter().cloned().map(Some).collect();
+    cells.extend(iter::repeat_n(None, row_padding(items.len(), per_row)));
     let mut table = Table::grid();
-    let cells = cells_for(column_count);
-    for chunk in cells.chunks(column_count) {
-        table.add_row(chunk.iter().map(|(_, r)| r.cloned()).collect());
+    for chunk in cells.chunks(per_row) {
+        table.add_row(chunk.to_vec());
     }
     table.render(options)
+}
+
+fn panel_top(
+    title: &Text,
+    width: usize,
+    border_style: Option<Style>,
+    options: Options,
+) -> Vec<Segment> {
+    if width <= 4 {
+        let rule = "\u{2500}".repeat(width.strict_sub(2));
+        return vec![Segment::new(
+            format!("\u{256d}{rule}\u{256e}"),
+            border_style,
+        )];
+    }
+    let title_width = width.strict_sub(4);
+    let mut text = title.clone();
+    text.truncate(title_width, None, false);
+    let excess = title_width.saturating_sub(text.cell_len());
+    let mut aligned = text;
+    if excess > 0 {
+        let mut assembled = Text::new("", None);
+        assembled.no_wrap = Some(true);
+        assembled.end = String::new();
+        assembled.append_text(&aligned);
+        assembled.append_str(&"\u{2500}".repeat(excess), border_style);
+        aligned = assembled;
+    }
+    let mut segments = vec![Segment::new("\u{256d}\u{2500}".into(), border_style)];
+    segments.extend(render(
+        &Renderable::Text(aligned),
+        options.width(title_width),
+    ));
+    segments.push(Segment::new("\u{2500}\u{256e}".into(), border_style));
+    segments
 }
 
 fn render_panel(panel: &Panel, options: Options) -> Vec<Segment> {
     let border_style = panel.border_style;
     let renderable = Renderable::Padding(panel.renderable.clone(), (0, 1, 0, 1));
-    let width = options.max_width;
     let mut title = from_markup(&panel.title, None);
     title.end = String::new();
     title.chars = title
         .chars
         .iter()
-        .map(|c| if *c == '\n' { ' ' } else { *c })
+        .map(|character| if *character == '\n' { ' ' } else { *character })
         .collect();
     title.no_wrap = Some(true);
     title.expand_tabs(8);
     title.pad(1);
     title.stylize_before(border_style);
-    let mut child_width = width.saturating_sub(2);
-    child_width = (options.max_width.saturating_sub(2)).min(child_width.max(title.cell_len() + 2));
-    let width = child_width + 2;
+    let available = options.max_width.saturating_sub(2);
+    let child_width = available.min(available.max(title.cell_len().strict_add(2)));
+    let width = child_width.strict_add(2);
     let child_options = Options {
         max_width: child_width,
         ..options
     };
     let lines = render_lines(&renderable, child_options, None, true);
-    let mut segments = Vec::new();
-    if width <= 4 {
-        segments.push(Segment::new(
-            format!("╭{}╮", "─".repeat(width - 2)),
-            border_style,
-        ));
-    } else {
-        let mut text = title.clone();
-        text.truncate(width - 4, None, false);
-        let excess = (width - 4).saturating_sub(text.cell_len());
-        let mut aligned = text;
-        if excess > 0 {
-            let mut assembled = Text::new("", None);
-            assembled.no_wrap = Some(true);
-            assembled.end = String::new();
-            assembled.append_text(&aligned);
-            assembled.append_str(&"─".repeat(excess), border_style);
-            aligned = assembled;
-        }
-        segments.push(Segment::new("╭─".into(), border_style));
-        segments.extend(render(
-            &Renderable::Text(aligned),
-            child_options.width(width - 4),
-        ));
-        segments.push(Segment::new("─╮".into(), border_style));
-    }
+    let mut segments = panel_top(&title, width, border_style, child_options);
     segments.push(Segment::line());
     for line in lines {
-        segments.push(Segment::new("│".into(), border_style));
+        segments.push(Segment::new("\u{2502}".into(), border_style));
         segments.extend(line);
-        segments.push(Segment::new("│".into(), border_style));
+        segments.push(Segment::new("\u{2502}".into(), border_style));
         segments.push(Segment::line());
     }
+    let rule = "\u{2500}".repeat(child_width);
     segments.push(Segment::new(
-        format!("╰{}╯", "─".repeat(width - 2)),
+        format!("\u{2570}{rule}\u{256f}"),
         border_style,
     ));
     segments.push(Segment::line());
     segments
 }
 
-// ------------------------------------------------------------------------ console
+fn style_lines(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
+    let mut styled = Vec::new();
+    for (line, newline) in split_lines_terminator(segments) {
+        styled.extend(apply_style(line, style));
+        if newline {
+            styled.push(Segment::line());
+        }
+    }
+    styled
+}
 
-/// What rich decides about a stream: its width and whether, and how, to colour it.
+fn crop_lines(segments: Vec<Segment>, width: usize) -> Vec<Segment> {
+    let mut cropped = Vec::new();
+    for (line, newline) in split_lines_terminator(segments) {
+        cropped.extend(adjust_line_length(&line, width, None, false));
+        if newline {
+            cropped.push(Segment::line());
+        }
+    }
+    cropped
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Console {
     pub width: usize,
@@ -1833,7 +2056,7 @@ pub struct Console {
 }
 
 impl Console {
-    fn options(&self) -> Options {
+    const fn options(self) -> Options {
         Options {
             max_width: self.width,
             justify: None,
@@ -1842,59 +2065,48 @@ impl Console {
         }
     }
 
-    /// `console.print(renderable, style=style)`, returned rather than written.
-    pub fn print(&self, renderable: &Renderable, style: Option<Style>) -> String {
+    #[must_use]
+    pub fn print(self, renderable: &Renderable, style: Option<Style>) -> String {
         let rendered = render(renderable, self.options());
-        let mut segments = Vec::new();
-        if style.is_none() {
-            segments = rendered;
+        let segments = if style.is_none() {
+            rendered
         } else {
-            for (line, newline) in split_lines_terminator(rendered) {
-                segments.extend(apply_style(line, style));
-                if newline {
-                    segments.push(Segment::line());
-                }
-            }
-        }
-        // crop=True: split_and_crop_lines(..., pad=False), keeping newlines.
-        let mut cropped = Vec::new();
-        for (line, newline) in split_lines_terminator(segments) {
-            cropped.extend(adjust_line_length(&line, self.width, None, false));
-            if newline {
-                cropped.push(Segment::line());
-            }
-        }
-        self.render_buffer(&cropped)
+            style_lines(rendered, style)
+        };
+        self.render_buffer(&crop_lines(segments, self.width))
     }
 
-    fn render_buffer(&self, segments: &[Segment]) -> String {
+    fn segment_codes(self, segment: &Segment) -> String {
+        match segment.style {
+            Some(style) if self.color && !segment.text.is_empty() => {
+                if self.no_color {
+                    style.without_color().ansi_codes()
+                } else {
+                    style.ansi_codes()
+                }
+            }
+            _ => String::new(),
+        }
+    }
+
+    fn render_buffer(self, segments: &[Segment]) -> String {
         let mut out = String::new();
         for segment in segments {
-            match segment.style {
-                Some(style) if self.color && !segment.text.is_empty() => {
-                    let style = if self.no_color {
-                        style.without_color()
-                    } else {
-                        style
-                    };
-                    let codes = style.ansi_codes();
-                    if codes.is_empty() {
-                        out.push_str(&segment.text);
-                    } else {
-                        out.push_str(&format!("\x1b[{codes}m{}\x1b[0m", segment.text));
-                    }
-                }
-                _ => out.push_str(&segment.text),
+            let codes = self.segment_codes(segment);
+            if codes.is_empty() {
+                out.push_str(&segment.text);
+            } else {
+                write!(out, "\x1b[{codes}m{}\x1b[0m", segment.text).unwrap_or_default();
             }
         }
         out
     }
 
-    /// `console.print(str, style=style)`: markup, then the console's highlighter.
-    pub fn print_markup(&self, markup: &str, style: Option<Style>) -> String {
+    #[must_use]
+    pub fn print_markup(self, markup: &str, style: Option<Style>) -> String {
         let marked = from_markup(markup, None);
         let mut highlighted = option_highlighter(&Text::new(&marked.plain(), None));
-        highlighted.spans.extend(marked.spans.iter().cloned());
+        highlighted.spans.extend(marked.spans.iter().copied());
         self.print(&Renderable::Text(highlighted), style)
     }
 }

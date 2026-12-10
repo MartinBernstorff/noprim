@@ -1,125 +1,203 @@
-//! Fixture tests against CPython 3.13, recorded by `tests/parse_fixtures/generate.py`.
-//!
-//! Acceptance must agree on every case. Line/offset/msg must agree on every case except
-//! those listed in `known_gaps.json`, and that list must stay exact, so both a
-//! regression and an unrecorded improvement fail the test.
-
+use core::cmp::Reverse;
+use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
+use std::env;
+use std::fs::{read, read_to_string, write};
+use std::path::Path;
+use std::time::Instant;
 
-use serde_json::Value;
+use ruff_python_ast::{Mod, PythonVersion};
+use ruff_python_parser::{Mode, ParseOptions, Parsed, parse_unchecked};
+use serde_json::{Map, Value};
 
-use super::{decode_source, parse_module, SyntaxFailure};
+use super::tokenizer::tokenize;
+use super::warnings::{Action, Policy};
+use super::{SyntaxFailure, cpython_verdict, decode_source, errors, module, on_parser_stack};
 
-const SYNTAX: &str = include_str!("../../tests/parse_fixtures/syntax.json");
-const DECODE: &str = include_str!("../../tests/parse_fixtures/decode.json");
-const WARNINGS: &str = include_str!("../../tests/parse_fixtures/warnings.json");
-const KNOWN_GAPS: &str = include_str!("../../tests/parse_fixtures/known_gaps.json");
-
-fn expected_of(value: &Value) -> Option<SyntaxFailure> {
-    let fields = value.as_array()?;
-    Some(SyntaxFailure {
-        line: fields[0].as_u64().expect("line") as u32,
-        column: fields[1].as_u64().expect("column") as u32,
-        msg: fields[2].as_str().expect("msg").to_string(),
-    })
+fn fixture(name: &str) -> String {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/parse_fixtures")
+        .join(name);
+    read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// Group CPython messages into families for reporting, by stripping the variable parts.
+fn expected_of(value: &Value) -> Option<SyntaxFailure> {
+    value.as_array().map(|fields| failure_of(fields))
+}
+
+fn failure_of(fields: &[Value]) -> SyntaxFailure {
+    let number =
+        |index: usize, name: &str| u32::try_from(fields[index].as_u64().expect(name)).expect(name);
+    SyntaxFailure {
+        line: number(0, "line"),
+        column: number(1, "column"),
+        msg: fields[2].as_str().expect("msg").to_owned(),
+    }
+}
+
 fn family(msg: &str) -> String {
     let mut out = String::new();
     let mut in_quote = false;
-    for c in msg.chars() {
-        if c == '\'' {
+    for character in msg.chars() {
+        if character == '\'' {
             in_quote = !in_quote;
             if in_quote {
                 out.push('_');
             }
-        } else if !in_quote {
-            if c.is_ascii_digit() {
+            continue;
+        }
+        match (in_quote, character.is_ascii_digit()) {
+            (true, _) => {}
+            (false, false) => out.push(character),
+            (false, true) => {
                 if !out.ends_with('N') {
                     out.push('N');
                 }
-            } else {
-                out.push(c);
             }
         }
     }
     out
 }
 
+fn verdict_of(source: &str, expected: Option<&SyntaxFailure>) -> Option<SyntaxFailure> {
+    let shortcut = module(source).err();
+    let full = cpython_verdict(source);
+    if full.as_ref() == expected {
+        shortcut
+    } else {
+        full
+    }
+}
+
+#[derive(Debug)]
+struct Mismatch {
+    family: String,
+    source: String,
+    expected: Option<SyntaxFailure>,
+    actual: Option<SyntaxFailure>,
+}
+
+impl Mismatch {
+    const fn in_acceptance(&self) -> bool {
+        self.actual.is_some() != self.expected.is_some()
+    }
+}
+
+#[derive(Default)]
+struct Tally {
+    mismatches: Vec<Mismatch>,
+    by_family: BTreeMap<String, (usize, usize)>,
+    by_category: BTreeMap<String, (usize, usize)>,
+}
+
+impl Tally {
+    fn over(cases: &[Value]) -> Self {
+        let mut tally = Self::default();
+        for case in cases {
+            let category = case[0].as_str().expect("category");
+            let source = case[1].as_str().expect("source");
+            let expected = expected_of(&case[2]);
+            let actual = verdict_of(source, expected.as_ref());
+            tally.record((category, source), expected, actual);
+        }
+        tally
+    }
+
+    fn record(
+        &mut self,
+        (category, source): (&str, &str),
+        expected: Option<SyntaxFailure>,
+        actual: Option<SyntaxFailure>,
+    ) {
+        let family_name = expected
+            .as_ref()
+            .map_or_else(|| "<accepted>".to_owned(), |failure| family(&failure.msg));
+        let exact = actual == expected;
+        for (table, key) in [
+            (&mut self.by_family, family_name.clone()),
+            (&mut self.by_category, category.to_owned()),
+        ] {
+            let entry = table.entry(key).or_default();
+            entry.0 = entry.0.strict_add(1);
+            entry.1 = entry.1.strict_add(usize::from(exact));
+        }
+        if !exact {
+            self.mismatches.push(Mismatch {
+                family: family_name,
+                source: source.to_owned(),
+                expected,
+                actual,
+            });
+        }
+    }
+
+    fn detail_mismatches(&self) -> BTreeSet<String> {
+        self.mismatches
+            .iter()
+            .map(|mismatch| mismatch.source.clone())
+            .collect()
+    }
+
+    fn report(&self, total: usize) -> String {
+        let matched = total.strict_sub(self.detail_mismatches().len());
+        let mut report = format!("exact match {matched}/{total}\n");
+        for (name, table) in [("category", &self.by_category), ("family", &self.by_family)] {
+            writeln!(report, "-- by {name}").unwrap_or_default();
+            let mut rows: Vec<_> = table.iter().collect();
+            rows.sort_by_key(|&(_, &(cases, _))| Reverse(cases));
+            for (key, (cases, exact)) in rows {
+                writeln!(report, "{exact:>5}/{cases:<5} {key}").unwrap_or_default();
+            }
+        }
+        report
+    }
+}
+
 #[test]
 fn parse_matches_cpython_on_fixtures() {
-    // NOPRIM_SYNTAX_FIXTURE swaps in a larger, uncommitted corpus for exploration.
-    let external = std::env::var("NOPRIM_SYNTAX_FIXTURE").ok();
-    let text = external
-        .as_ref()
-        .map(|p| std::fs::read_to_string(p).expect("fixture"));
+    let external = env::var("NOPRIM_SYNTAX_FIXTURE").ok();
     let cases: Vec<Value> =
-        serde_json::from_str(text.as_deref().unwrap_or(SYNTAX)).expect("syntax.json");
-    let known: BTreeSet<String> = serde_json::from_str::<Vec<String>>(KNOWN_GAPS)
-        .expect("known_gaps.json")
-        .into_iter()
-        .collect();
-    let mut acceptance_mismatches = Vec::new();
-    let mut detail_mismatches = BTreeSet::new();
-    let mut dump = String::new();
-    let mut by_family: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    let mut by_category: BTreeMap<String, (usize, usize)> = BTreeMap::new();
-    for case in &cases {
-        let category = case[0].as_str().expect("category");
-        let source = case[1].as_str().expect("source");
-        let expected = expected_of(&case[2]);
-        let actual = parse_module(source).err();
-        // The grammar's own verdict, without `parse_module`'s ruff shortcut.
-        let full = super::cpython_verdict(source);
-        let actual = if full == expected { actual } else { full };
-        let fam = expected
-            .as_ref()
-            .map_or("<accepted>".to_string(), |e| family(&e.msg));
-        let ok = actual == expected;
-        for key in [
-            (&mut by_family, fam.clone()),
-            (&mut by_category, category.to_string()),
-        ] {
-            let entry = key.0.entry(key.1).or_default();
-            entry.0 += 1;
-            entry.1 += usize::from(ok);
-        }
-        if actual.is_some() != expected.is_some() {
-            acceptance_mismatches.push((source.to_string(), expected.clone(), actual.clone()));
-        }
-        if !ok {
-            detail_mismatches.insert(source.to_string());
-            dump.push_str(&format!(
-                "=== {fam}\n{source:?}\n  expected {expected:?}\n  actual   {actual:?}\n"
-            ));
-        }
-    }
-    let total = cases.len();
-    let matched = total - detail_mismatches.len();
-    let mut report = format!("exact match {matched}/{total}\n");
-    for (name, table) in [("category", &by_category), ("family", &by_family)] {
-        report.push_str(&format!("-- by {name}\n"));
-        let mut rows: Vec<_> = table.iter().collect();
-        rows.sort_by_key(|(_, (n, _))| std::cmp::Reverse(*n));
-        for (key, (n, ok)) in rows {
-            report.push_str(&format!("{ok:>5}/{n:<5} {key}\n"));
-        }
-    }
-    if let Ok(path) = std::env::var("NOPRIM_PARSE_DUMP") {
-        std::fs::write(&path, format!("{report}\n{dump}")).expect("write dump");
+        serde_json::from_str(&corpus("NOPRIM_SYNTAX_FIXTURE", "syntax.json")).expect("syntax.json");
+    let known: BTreeSet<String> =
+        serde_json::from_str(&fixture("known_gaps.json")).expect("known_gaps.json");
+    let tally = Tally::over(&cases);
+    let report = tally.report(cases.len());
+    let detail_mismatches = tally.detail_mismatches();
+    if let Ok(path) = env::var("NOPRIM_PARSE_DUMP") {
+        let dump = tally
+            .mismatches
+            .iter()
+            .map(|mismatch| {
+                let Mismatch {
+                    family,
+                    source,
+                    expected,
+                    actual,
+                } = mismatch;
+                format!(
+                    "=== {family}\n{source:?}\n  expected {expected:?}\n  actual   {actual:?}\n"
+                )
+            })
+            .collect::<Vec<_>>()
+            .concat();
+        write(&path, format!("{report}\n{dump}")).expect("write dump");
         let gaps: Vec<&String> = detail_mismatches.iter().collect();
-        std::fs::write(
+        write(
             format!("{path}.gaps.json"),
             serde_json::to_string_pretty(&gaps).unwrap(),
         )
         .expect("write gaps");
     }
+    let acceptance: Vec<&Mismatch> = tally
+        .mismatches
+        .iter()
+        .filter(|mismatch| mismatch.in_acceptance())
+        .collect();
     assert!(
-        acceptance_mismatches.is_empty(),
+        acceptance.is_empty(),
         "acceptance differs from CPython on {} cases, first: {:?}",
-        acceptance_mismatches.len(),
-        acceptance_mismatches.first()
+        acceptance.len(),
+        acceptance.first()
     );
     if external.is_some() {
         return;
@@ -137,25 +215,28 @@ fn parse_matches_cpython_on_fixtures() {
     );
 }
 
-/// Replays `tree_oracle.py`'s output, e.g. over `.venv/lib/python3.13/site-packages`:
-/// `NOPRIM_TREE_ORACLE=/tmp/tree.json cargo test --release -p noprim --lib parse -- --ignored`.
-/// Also checks that ruff builds a tree without errors wherever CPython accepts.
+fn module_options() -> ParseOptions {
+    ParseOptions::from(Mode::Module).with_target_version(PythonVersion::PY313)
+}
+
+fn tree_oracle() -> Vec<Value> {
+    let path = env::var("NOPRIM_TREE_ORACLE").expect("NOPRIM_TREE_ORACLE");
+    serde_json::from_str(&read_to_string(path).expect("oracle file")).expect("json")
+}
+
 #[test]
 #[ignore = "needs NOPRIM_TREE_ORACLE from tests/parse_fixtures/tree_oracle.py"]
 fn parse_matches_cpython_on_tree() {
-    let path = std::env::var("NOPRIM_TREE_ORACLE").expect("NOPRIM_TREE_ORACLE");
-    let entries: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("oracle file")).expect("json");
-    let options = ruff_python_parser::ParseOptions::from(ruff_python_parser::Mode::Module)
-        .with_target_version(ruff_python_ast::PythonVersion::PY313);
-    let (mut accepted, mut rejected, mut detail, mut ruff_disagrees) = (0, 0, 0, 0);
+    let entries = tree_oracle();
+    let (mut accepted, mut rejected, mut detail, mut ruff_disagrees) =
+        (0_usize, 0_usize, 0_usize, 0_usize);
     let mut failures = Vec::new();
-    let started = std::time::Instant::now();
+    let started = Instant::now();
     for entry in &entries {
         let file = entry[0].as_str().expect("path");
-        let bytes = std::fs::read(file).expect("read");
-        let expected = &entry[1];
-        let source = match (decode_source(&bytes), expected.get("decode")) {
+        let bytes = read(file).expect("read");
+        let recorded = &entry[1];
+        let source = match (decode_source(&bytes), recorded.get("decode")) {
             (Err(reason), Some(want)) => {
                 assert_eq!(reason, want.as_str().unwrap(), "{file}");
                 continue;
@@ -163,32 +244,32 @@ fn parse_matches_cpython_on_tree() {
             (Ok(source), None) => source,
             (got, want) => panic!("{file}: decode {got:?} vs {want:?}"),
         };
-        let expected = expected_of(expected);
-        let actual = parse_module(&source).err();
-        let full = super::cpython_verdict(&source);
-        let actual = if full == expected { actual } else { full };
-        if expected.is_none() {
-            accepted += 1;
-            if !ruff_python_parser::parse_unchecked(&source, options.clone()).has_no_syntax_errors()
-            {
-                ruff_disagrees += 1;
+        let expected = expected_of(recorded);
+        let actual = verdict_of(&source, expected.as_ref());
+        if expected.is_some() {
+            rejected = rejected.strict_add(1);
+        } else {
+            accepted = accepted.strict_add(1);
+            if !parse_unchecked(&source, module_options()).has_no_syntax_errors() {
+                ruff_disagrees = ruff_disagrees.strict_add(1);
                 failures.push(format!(
                     "{file}: ruff reports errors on a file CPython accepts"
                 ));
             }
-        } else {
-            rejected += 1;
         }
-        if actual.is_some() != expected.is_some() {
-            failures.push(format!(
+        let mismatch = if actual.is_some() != expected.is_some() {
+            Some(format!(
                 "{file}: acceptance expected {expected:?} actual {actual:?}"
-            ));
+            ))
         } else if actual != expected {
-            detail += 1;
-            failures.push(format!(
+            detail = detail.strict_add(1);
+            Some(format!(
                 "{file}: detail expected {expected:?} actual {actual:?}"
-            ));
-        }
+            ))
+        } else {
+            None
+        };
+        failures.extend(mismatch);
     }
     eprintln!(
         "{} files ({accepted} accepted, {rejected} rejected) in {:?}; {detail} detail mismatches, \
@@ -201,16 +282,19 @@ fn parse_matches_cpython_on_tree() {
 
 #[test]
 fn decode_matches_cpython_on_fixtures() {
-    let cases: Vec<Value> = serde_json::from_str(DECODE).expect("decode.json");
+    let cases: Vec<Value> = serde_json::from_str(&fixture("decode.json")).expect("decode.json");
     for case in &cases {
         let hex = case[0].as_str().expect("hex");
         let bytes: Vec<u8> = (0..hex.len())
             .step_by(2)
-            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex byte"))
+            .map(|i| {
+                let digits = hex.get(i..i.strict_add(2)).expect("hex digits");
+                u8::from_str_radix(digits, 16).expect("hex byte")
+            })
             .collect();
         let expected = match (case[1].get("ok"), case[1].get("err")) {
-            (Some(text), _) => Ok(text.as_str().expect("text").to_string()),
-            (_, Some(reason)) => Err(reason.as_str().expect("reason").to_string()),
+            (Some(text), _) => Ok(text.as_str().expect("text").to_owned()),
+            (_, Some(reason)) => Err(reason.as_str().expect("reason").to_owned()),
             _ => panic!("malformed decode case"),
         };
         assert_eq!(decode_source(&bytes), expected, "bytes {hex}");
@@ -219,13 +303,13 @@ fn decode_matches_cpython_on_fixtures() {
 
 #[test]
 fn parse_accepts_and_returns_the_tree() {
-    let module = parse_module("def f(x: int) -> None:\n    pass\n").expect("valid");
-    assert_eq!(module.body.len(), 1);
+    let tree = module("def f(x: int) -> None:\n    pass\n").expect("valid");
+    assert_eq!(tree.body.len(), 1);
 }
 
 #[test]
 fn parse_rejects_null_bytes_before_anything_else() {
-    let failure = parse_module("x = (\0").unwrap_err();
+    let failure = module("x = (\0").unwrap_err();
     assert_eq!(
         failure,
         SyntaxFailure {
@@ -239,74 +323,67 @@ fn parse_rejects_null_bytes_before_anything_else() {
 #[test]
 #[ignore = "timing only; needs NOPRIM_TREE_ORACLE"]
 fn parse_timing_on_tree() {
-    let path = std::env::var("NOPRIM_TREE_ORACLE").expect("NOPRIM_TREE_ORACLE");
-    let entries: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(path).expect("oracle file")).expect("json");
-    let sources: Vec<String> = entries
+    let sources: Vec<String> = tree_oracle()
         .iter()
-        .filter_map(|e| decode_source(&std::fs::read(e[0].as_str().unwrap()).unwrap()).ok())
+        .filter_map(|entry| decode_source(&read(entry[0].as_str().unwrap()).unwrap()).ok())
         .collect();
-    let options = ruff_python_parser::ParseOptions::from(ruff_python_parser::Mode::Module)
-        .with_target_version(ruff_python_ast::PythonVersion::PY313);
-    let started = std::time::Instant::now();
+    let tokenize_started = Instant::now();
     for source in &sources {
-        let _ =
-            super::tokenizer::tokenize(source, super::warnings::Policy::for_filename("<unknown>"));
+        let _tokens = tokenize(source, Policy::for_filename("<unknown>"));
     }
-    eprintln!("tokenize {:?}", started.elapsed());
-    let started = std::time::Instant::now();
+    eprintln!("tokenize {:?}", tokenize_started.elapsed());
+    let grammar_started = Instant::now();
     for source in &sources {
-        let _ = super::cpython_verdict(source);
+        let _verdict = cpython_verdict(source);
     }
-    eprintln!("tokenize+peg {:?}", started.elapsed());
-    let started = std::time::Instant::now();
+    eprintln!("tokenize+peg {:?}", grammar_started.elapsed());
+    let ruff_started = Instant::now();
     for source in &sources {
-        let _ = ruff_python_parser::parse_unchecked(source, options.clone());
+        let _parsed: Parsed<Mod> = parse_unchecked(source, module_options());
     }
-    eprintln!("ruff {:?}", started.elapsed());
+    eprintln!("ruff {:?}", ruff_started.elapsed());
 }
 
-/// SyntaxWarnings, in order, for every fixture source, and the verdict when the
-/// filters turn them into errors (`-W error`), both recorded from CPython.
+fn recorded_warnings(recorded: Option<&Value>) -> Vec<(u32, String)> {
+    recorded
+        .map(|entry| {
+            entry[0]
+                .as_array()
+                .expect("warnings")
+                .iter()
+                .map(|warning| {
+                    (
+                        u32::try_from(warning[0].as_u64().unwrap()).unwrap(),
+                        warning[1].as_str().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn corpus(var: &str, name: &str) -> String {
+    env::var(var).map_or_else(
+        |_unset| fixture(name),
+        |path| read_to_string(path).expect("fixture"),
+    )
+}
+
 #[test]
 fn warnings_match_cpython_on_fixtures() {
-    use super::warnings::{Action, Policy};
-    // NOPRIM_SYNTAX_FIXTURE / NOPRIM_WARNINGS_FIXTURE swap in larger, uncommitted corpora.
-    let read = |var: &str| {
-        std::env::var(var)
-            .ok()
-            .map(|p| std::fs::read_to_string(p).expect("fixture"))
-    };
-    let (syntax, warnings) = (
-        read("NOPRIM_SYNTAX_FIXTURE"),
-        read("NOPRIM_WARNINGS_FIXTURE"),
-    );
     let cases: Vec<Value> =
-        serde_json::from_str(syntax.as_deref().unwrap_or(SYNTAX)).expect("syntax.json");
-    let warned: serde_json::Map<String, Value> =
-        serde_json::from_str(warnings.as_deref().unwrap_or(WARNINGS)).expect("warnings.json");
+        serde_json::from_str(&corpus("NOPRIM_SYNTAX_FIXTURE", "syntax.json")).expect("syntax.json");
+    let warned: Map<String, Value> =
+        serde_json::from_str(&corpus("NOPRIM_WARNINGS_FIXTURE", "warnings.json"))
+            .expect("warnings.json");
     let mut mismatches = Vec::new();
     for case in &cases {
         let source = case[1].as_str().expect("source");
         let recorded = warned.get(source);
-        let expected: Vec<(u32, String)> = recorded
-            .map(|entry| {
-                entry[0]
-                    .as_array()
-                    .expect("warnings")
-                    .iter()
-                    .map(|w| {
-                        (
-                            w[0].as_u64().unwrap() as u32,
-                            w[1].as_str().unwrap().to_string(),
-                        )
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let expected = recorded_warnings(recorded);
         let actual: Vec<(u32, String)> = super::syntax_warnings(source)
             .into_iter()
-            .map(|w| (w.lineno, w.msg))
+            .map(|warning| (warning.lineno, warning.msg))
             .collect();
         if actual != expected {
             mismatches.push(format!(
@@ -319,9 +396,8 @@ fn warnings_match_cpython_on_fixtures() {
             continue;
         }
         let policy = Policy::forcing(Action::Error);
-        let verdict = super::on_parser_stack(|| {
-            super::errors::diagnose(&super::tokenizer::tokenize(source, policy.clone()), &policy).0
-        });
+        let verdict =
+            on_parser_stack(|| errors::diagnose(&tokenize(source, policy.clone()), &policy).0);
         if verdict != as_error {
             mismatches.push(format!(
                 "{source:?}\n  -W error expected {as_error:?}\n  actual {verdict:?}"

@@ -1,19 +1,17 @@
-//! Port of `noprim_cli/test_render.py`.
 use super::*;
 use crate::model::{
     AnnotationText, Filename, Owner, Qualname, RuleCode, SourceFile, SuppressedViolation,
     SuppressionReason, Surface,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 fn violation(
     filename: &str,
     code: &str,
-    line: u32,
-    column: u32,
+    (line, column): (u32, u32),
     surface: Surface,
-    qualname: &str,
-    annotation: &str,
+    (qualname, annotation): (&str, &str),
 ) -> Violation {
     Violation {
         filename: Filename(filename.into()),
@@ -27,15 +25,13 @@ fn violation(
     }
 }
 
-fn at(filename: &str, line: u32, column: u32) -> Violation {
+fn located_at(filename: &str, line: u32, column: u32) -> Violation {
     violation(
         filename,
         "NOPRIM001",
-        line,
-        column,
+        (line, column),
         Surface::Parameter,
-        "f.a",
-        "int",
+        ("f.a", "int"),
     )
 }
 
@@ -67,7 +63,7 @@ fn report(
 fn suppressed(reason: SuppressionReason, count: u32) -> Vec<SuppressedViolation> {
     (0..count)
         .map(|n| SuppressedViolation {
-            violation: at("a.py", n + 1, 1),
+            violation: located_at("a.py", n.strict_add(1), 1),
             reason,
         })
         .collect()
@@ -78,7 +74,7 @@ fn nothing() -> CheckReport {
 }
 
 fn one_violation() -> CheckReport {
-    report(vec![at("a.py", 1, 1)], vec![], 1, vec![])
+    report(vec![located_at("a.py", 1, 1)], vec![], 1, vec![])
 }
 
 fn outcome(report: CheckReport) -> RunOutcome {
@@ -92,7 +88,7 @@ fn outcome(report: CheckReport) -> RunOutcome {
 fn wrote_single(count: usize) -> WrittenBaseline {
     WrittenBaseline {
         path: ".noprim.json".into(),
-        layout: BaselineLayout::Single,
+        layout: Layout::Single,
         written: count,
         files: 1,
         deleted: 0,
@@ -102,51 +98,49 @@ fn wrote_single(count: usize) -> WrittenBaseline {
 fn split(count: usize, files: usize, deleted: usize) -> WrittenBaseline {
     WrittenBaseline {
         path: ".noprim".into(),
-        layout: BaselineLayout::Split,
+        layout: Layout::Split,
         written: count,
         files,
         deleted,
     }
 }
 
-/// Stands in for `rules::message`, which another module owns.
-fn fake_message(v: &Violation) -> String {
-    format!("<{}>", v.qualname.0)
+fn fake_message(flagged: &Violation) -> String {
+    format!("<{}>", flagged.qualname.0)
 }
 
-fn rendered(outcome: &RunOutcome, options: &RenderOptions) -> Rendered {
-    render_with(outcome, Duration(0.5), options, &fake_message)
+fn rendered(outcome: &RunOutcome, options: &Options) -> Rendered {
+    with_message(outcome, Duration(0.5), options, &fake_message)
 }
 
 fn loud(outcome: &RunOutcome) -> Rendered {
-    rendered(outcome, &RenderOptions::default())
+    rendered(outcome, &Options::default())
 }
 
-fn as_json(outcome: &RunOutcome, options: &RenderOptions) -> serde_json::Value {
+fn as_json(outcome: &RunOutcome, options: &Options) -> Value {
     serde_json::from_str(&rendered(outcome, options).stdout.join("\n")).unwrap()
 }
 
 #[test]
-fn test_pretty_duration() {
+fn pretty_duration_rounds_like_python() {
     for (seconds, expected) in [
-        (0.0, "0ms"),
-        (0.38, "380ms"),
-        (0.9999, "1.00s"),
-        (1.0, "1.00s"),
-        (1.2351, "1.24s"),
-        (62.5, "62.50s"),
-        // Ties round to even, on the float's exact value, as CPython does.
-        (1.125, "1.12s"),
-        (1.015, "1.01s"),
-        (0.0005, "0ms"),
-        (0.0015, "2ms"),
+        (0.0_f64, "0ms"),
+        (0.38_f64, "380ms"),
+        (0.9999_f64, "1.00s"),
+        (1.0_f64, "1.00s"),
+        (1.2351_f64, "1.24s"),
+        (62.5_f64, "62.50s"),
+        (1.125_f64, "1.12s"),
+        (1.015_f64, "1.01s"),
+        (0.0005_f64, "0ms"),
+        (0.0015_f64, "2ms"),
     ] {
         assert_eq!(pretty_duration(Duration(seconds)), expected, "{seconds}");
     }
 }
 
 #[test]
-fn test_names_the_rule_and_surface_it_found() {
+fn names_the_rule_and_surface_it_found() {
     for (code, surface, expected) in [
         (
             "NOPRIM001",
@@ -164,49 +158,47 @@ fn test_names_the_rule_and_surface_it_found() {
             r#"a.py:2:7: NOPRIM003 attribute "user_id" is annotated "str""#,
         ),
     ] {
-        let v = violation("a.py", code, 2, 7, surface, "greet.user_id", "str");
+        let flagged = violation("a.py", code, (2, 7), surface, ("greet.user_id", "str"));
         let out = render(
-            &outcome(report(vec![v], vec![], 1, vec![])),
+            &outcome(report(vec![flagged], vec![], 1, vec![])),
             Duration(0.5),
-            &RenderOptions::default(),
+            &Options::default(),
         );
-        assert_eq!(out.stdout, vec![expected.to_string()]);
+        assert_eq!(out.stdout, vec![expected.to_owned()]);
     }
 }
 
 #[test]
-fn test_prefixes_the_message_with_location_and_code() {
-    let v = violation(
+fn prefixes_the_message_with_location_and_code() {
+    let flagged = violation(
         "a.py",
         "NOPRIM001",
-        2,
-        7,
+        (2, 7),
         Surface::Parameter,
-        "greet.user_id",
-        "str",
+        ("greet.user_id", "str"),
     );
-    let out = loud(&outcome(report(vec![v], vec![], 1, vec![])));
+    let out = loud(&outcome(report(vec![flagged], vec![], 1, vec![])));
     assert_eq!(out.stdout, vec!["a.py:2:7: NOPRIM001 <greet.user_id>"]);
 }
 
 #[test]
-fn test_sorts_diagnostics_by_path_line_and_column() {
-    let r = report(
+fn sorts_diagnostics_by_path_line_and_column() {
+    let made = report(
         vec![
-            at("b.py", 1, 1),
-            at("a.py", 2, 1),
-            at("a.py", 1, 9),
-            at("a.py", 1, 3),
+            located_at("b.py", 1, 1),
+            located_at("a.py", 2, 1),
+            located_at("a.py", 1, 9),
+            located_at("a.py", 1, 3),
         ],
         vec![],
         2,
         vec![],
     );
-    let out = loud(&outcome(r));
+    let out = loud(&outcome(made));
     let located: Vec<Vec<&str>> = out
         .stdout
         .iter()
-        .map(|l| l.split(':').take(3).collect())
+        .map(|printed| printed.split(':').take(3).collect())
         .collect();
     assert_eq!(
         located,
@@ -220,25 +212,30 @@ fn test_sorts_diagnostics_by_path_line_and_column() {
 }
 
 #[test]
-fn test_interleaves_file_errors_with_violations() {
-    let r = report(vec![at("c.py", 1, 1)], vec![error("b.py", 1)], 2, vec![]);
-    let out = loud(&outcome(r));
+fn interleaves_file_errors_with_violations() {
+    let made = report(
+        vec![located_at("c.py", 1, 1)],
+        vec![error("b.py", 1)],
+        2,
+        vec![],
+    );
+    let out = loud(&outcome(made));
     let files: Vec<&str> = out
         .stdout
         .iter()
-        .map(|l| l.split(':').next().unwrap())
+        .map(|printed| printed.split(':').next().unwrap())
         .collect();
     assert_eq!(files, vec!["b.py", "c.py"]);
 }
 
 #[test]
-fn test_summarises_the_run_on_stderr() {
+fn summarises_the_run_on_stderr() {
     let cases = vec![
         (outcome(nothing()), "no violations"),
         (outcome(one_violation()), "found 1 violation"),
         (
             outcome(report(
-                vec![at("a.py", 1, 1), at("a.py", 2, 1)],
+                vec![located_at("a.py", 1, 1), located_at("a.py", 2, 1)],
                 vec![],
                 1,
                 vec![],
@@ -273,32 +270,32 @@ fn test_summarises_the_run_on_stderr() {
             "no violations",
         ),
     ];
-    for (o, expected) in cases {
+    for (run, expected) in cases {
         assert_eq!(
-            loud(&o).stderr,
+            loud(&run).stderr,
             vec![format!("Checked 1 file in 500ms - {expected}")]
         );
     }
 }
 
 #[test]
-fn test_counts_the_files_it_checked() {
+fn counts_the_files_it_checked() {
     let out = loud(&outcome(report(vec![], vec![], 3, vec![])));
     assert!(out.stderr[0].starts_with("Checked 3 files in "));
 }
 
 #[test]
-fn test_quiet_hides_the_notices_but_not_the_diagnostics() {
-    let o = RunOutcome {
+fn quiet_hides_the_notices_but_not_the_diagnostics() {
+    let run = RunOutcome {
         report: one_violation(),
         stale: 1,
         written: None,
     };
     let out = rendered(
-        &o,
-        &RenderOptions {
+        &run,
+        &Options {
             quiet: true,
-            ..RenderOptions::default()
+            ..Options::default()
         },
     );
     assert!(out.stderr.is_empty());
@@ -306,7 +303,7 @@ fn test_quiet_hides_the_notices_but_not_the_diagnostics() {
 }
 
 #[test]
-fn test_reports_stale_baseline_entries_before_the_summary() {
+fn reports_stale_baseline_entries_before_the_summary() {
     for (count, expected) in [
         (1, "error: 1 baseline entry no longer matches"),
         (2, "error: 2 baseline entries no longer match"),
@@ -325,25 +322,25 @@ fn test_reports_stale_baseline_entries_before_the_summary() {
 }
 
 #[test]
-fn test_quiet_hides_the_stale_entries_but_still_fails() {
-    let o = RunOutcome {
+fn quiet_hides_the_stale_entries_but_still_fails() {
+    let run = RunOutcome {
         report: nothing(),
         stale: 1,
         written: None,
     };
     let out = rendered(
-        &o,
-        &RenderOptions {
+        &run,
+        &Options {
             quiet: true,
-            ..RenderOptions::default()
+            ..Options::default()
         },
     );
     assert!(out.stderr.is_empty());
-    assert_eq!(out.exit_code, 1);
+    assert_eq!(out.exit_code, 1_i32);
 }
 
 #[test]
-fn test_a_written_baseline_reports_what_it_recorded() {
+fn a_written_baseline_reports_what_it_recorded() {
     for (written, expected) in [(0, "0 violations"), (1, "1 violation")] {
         let out = loud(&RunOutcome {
             report: one_violation(),
@@ -358,7 +355,7 @@ fn test_a_written_baseline_reports_what_it_recorded() {
 }
 
 #[test]
-fn test_a_split_baseline_reports_the_files_it_touched() {
+fn a_split_baseline_reports_the_files_it_touched() {
     for (deleted, expected) in [
         (0, "wrote 3 violations to 2 files under .noprim"),
         (
@@ -383,20 +380,25 @@ fn test_a_split_baseline_reports_the_files_it_touched() {
 }
 
 #[test]
-fn test_a_written_baseline_records_violations_instead_of_printing_them() {
-    let o = RunOutcome {
-        report: report(vec![at("a.py", 1, 1)], vec![error("b.py", 1)], 2, vec![]),
+fn a_written_baseline_records_violations_instead_of_printing_them() {
+    let run = RunOutcome {
+        report: report(
+            vec![located_at("a.py", 1, 1)],
+            vec![error("b.py", 1)],
+            2,
+            vec![],
+        ),
         stale: 0,
         written: Some(wrote_single(1)),
     };
-    let out = loud(&o);
+    let out = loud(&run);
     let files: Vec<&str> = out
         .stdout
         .iter()
-        .map(|l| l.split(':').next().unwrap())
+        .map(|printed| printed.split(':').next().unwrap())
         .collect();
     assert_eq!(files, vec!["b.py"]);
-    assert_eq!(out.exit_code, 1);
+    assert_eq!(out.exit_code, 1_i32);
 }
 
 fn mixed() -> CheckReport {
@@ -405,31 +407,31 @@ fn mixed() -> CheckReport {
             violation(
                 "a.py",
                 "NOPRIM001",
-                1,
-                1,
+                (1, 1),
                 Surface::Parameter,
-                "f.name",
-                "str",
+                ("f.name", "str"),
             ),
             violation(
                 "a.py",
                 "NOPRIM001",
-                1,
-                1,
+                (1, 1),
                 Surface::Parameter,
-                "g.name",
-                "str",
+                ("g.name", "str"),
             ),
             violation(
                 "b.py",
                 "NOPRIM001",
-                1,
-                1,
+                (1, 1),
                 Surface::Parameter,
-                "h.size",
-                "int",
+                ("h.size", "int"),
             ),
-            violation("b.py", "NOPRIM002", 1, 1, Surface::Parameter, "h", "int"),
+            violation(
+                "b.py",
+                "NOPRIM002",
+                (1, 1),
+                Surface::Parameter,
+                ("h", "int"),
+            ),
         ],
         vec![],
         2,
@@ -437,22 +439,22 @@ fn mixed() -> CheckReport {
     )
 }
 
-fn stats(axes: Vec<GroupAxis>) -> RenderOptions {
-    RenderOptions {
+fn stats(axes: Vec<GroupAxis>) -> Options {
+    Options {
         statistics: true,
         group_by: GroupAxes(axes),
-        ..RenderOptions::default()
+        ..Options::default()
     }
 }
 
 #[test]
-fn test_statistics_counts_by_rule_descending() {
+fn statistics_counts_by_rule_descending() {
     let out = rendered(&outcome(mixed()), &stats(vec![GroupAxis::Rule]));
     assert_eq!(out.stdout, vec!["3  NOPRIM001", "1  NOPRIM002"]);
 }
 
 #[test]
-fn test_statistics_splits_on_every_requested_axis() {
+fn statistics_splits_on_every_requested_axis() {
     let out = rendered(
         &outcome(mixed()),
         &stats(vec![GroupAxis::Rule, GroupAxis::Type]),
@@ -468,7 +470,7 @@ fn test_statistics_splits_on_every_requested_axis() {
 }
 
 #[test]
-fn test_statistics_groups_on_each_axis() {
+fn statistics_groups_on_each_axis() {
     for (axis, expected) in [
         (GroupAxis::Path, vec!["2  a.py", "2  b.py"]),
         (GroupAxis::Name, vec!["2  name", "1  h", "1  size"]),
@@ -482,28 +484,24 @@ fn test_statistics_groups_on_each_axis() {
 }
 
 #[test]
-fn test_statistics_aligns_counts_to_the_widest() {
-    let mut violations: Vec<Violation> = (0..10)
+fn statistics_aligns_counts_to_the_widest() {
+    let mut violations: Vec<Violation> = (0_i32..10_i32)
         .map(|n| {
             violation(
                 "a.py",
                 "NOPRIM001",
-                1,
-                1,
+                (1, 1),
                 Surface::Parameter,
-                &format!("f{n}.a"),
-                "str",
+                (&format!("f{n}.a"), "str"),
             )
         })
         .collect();
     violations.push(violation(
         "a.py",
         "NOPRIM002",
-        1,
-        1,
+        (1, 1),
         Surface::Parameter,
-        "g",
-        "int",
+        ("g", "int"),
     ));
     let out = rendered(
         &outcome(report(violations, vec![], 1, vec![])),
@@ -513,36 +511,38 @@ fn test_statistics_aligns_counts_to_the_widest() {
 }
 
 #[test]
-fn test_statistics_keeps_reporting_what_would_not_parse() {
-    let r = report(vec![], vec![error("b.py", 3)], 1, vec![]);
-    let out = rendered(&outcome(r), &stats(vec![GroupAxis::Rule]));
+fn statistics_keeps_reporting_what_would_not_parse() {
+    let made = report(vec![], vec![error("b.py", 3)], 1, vec![]);
+    let out = rendered(&outcome(made), &stats(vec![GroupAxis::Rule]));
     assert_eq!(out.stdout, vec!["b.py:3:1: syntax error: invalid syntax"]);
 }
 
 #[test]
-fn test_statistics_as_json_keeps_what_would_not_parse() {
-    let r = report(vec![], vec![error("b.py", 3)], 1, vec![]);
-    let options = RenderOptions {
+fn statistics_as_json_keeps_what_would_not_parse() {
+    let made = report(vec![], vec![error("b.py", 3)], 1, vec![]);
+    let options = Options {
         output_format: OutputFormat::Json,
         ..stats(vec![GroupAxis::Rule])
     };
-    let document = as_json(&outcome(r), &options);
+    let document = as_json(&outcome(made), &options);
     assert_eq!(
         document["errors"],
-        serde_json::json!([{"path": "b.py", "line": 3, "column": 1, "message": "syntax error: invalid syntax"}])
+        serde_json::json!([{"path": "b.py", "line": 3_i32, "column": 1_i32, "message": "syntax error: invalid syntax"}])
     );
 }
 
 #[test]
-fn test_statistics_of_a_clean_run_prints_nothing() {
-    assert!(rendered(&outcome(nothing()), &stats(vec![GroupAxis::Rule]))
-        .stdout
-        .is_empty());
+fn statistics_of_a_clean_run_prints_nothing() {
+    assert!(
+        rendered(&outcome(nothing()), &stats(vec![GroupAxis::Rule]))
+            .stdout
+            .is_empty()
+    );
 }
 
 #[test]
-fn test_statistics_as_json_names_each_axis() {
-    let options = RenderOptions {
+fn statistics_as_json_names_each_axis() {
+    let options = Options {
         output_format: OutputFormat::Json,
         ..stats(vec![GroupAxis::Rule, GroupAxis::Path])
     };
@@ -551,9 +551,9 @@ fn test_statistics_as_json_names_each_axis() {
         document,
         serde_json::json!({
             "statistics": [
-                {"count": 2, "rule": "NOPRIM001", "path": "a.py"},
-                {"count": 1, "rule": "NOPRIM001", "path": "b.py"},
-                {"count": 1, "rule": "NOPRIM002", "path": "b.py"},
+                {"count": 2_i32, "rule": "NOPRIM001", "path": "a.py"},
+                {"count": 1_i32, "rule": "NOPRIM001", "path": "b.py"},
+                {"count": 1_i32, "rule": "NOPRIM002", "path": "b.py"},
             ],
             "errors": [],
         })
@@ -561,77 +561,74 @@ fn test_statistics_as_json_names_each_axis() {
 }
 
 #[test]
-fn test_statistics_json_keys_follow_declaration_order_not_axis_order() {
-    let options = RenderOptions {
+fn statistics_json_keys_follow_declaration_order_not_axis_order() {
+    let options = Options {
         output_format: OutputFormat::Json,
         ..stats(vec![GroupAxis::Path, GroupAxis::Rule])
     };
     let out = rendered(&outcome(mixed()), &options);
-    assert!(out.stdout[0]
-        .contains("\"count\": 2,\n      \"rule\": \"NOPRIM001\",\n      \"path\": \"a.py\""));
-}
-
-#[test]
-fn test_statistics_leaves_the_exit_code_alone() {
-    assert_eq!(
-        rendered(&outcome(one_violation()), &stats(vec![GroupAxis::Rule])).exit_code,
-        1
+    assert!(
+        out.stdout[0]
+            .contains("\"count\": 2,\n      \"rule\": \"NOPRIM001\",\n      \"path\": \"a.py\"")
     );
 }
 
-fn json_options() -> RenderOptions {
-    RenderOptions {
+#[test]
+fn statistics_leaves_the_exit_code_alone() {
+    assert_eq!(
+        rendered(&outcome(one_violation()), &stats(vec![GroupAxis::Rule])).exit_code,
+        1_i32
+    );
+}
+
+fn json_options() -> Options {
+    Options {
         output_format: OutputFormat::Json,
-        ..RenderOptions::default()
+        ..Options::default()
     }
 }
 
 #[test]
-fn test_json_describes_every_violation() {
-    let v = violation(
+fn json_describes_every_violation() {
+    let flagged = violation(
         "a.py",
         "NOPRIM001",
-        2,
-        7,
+        (2, 7),
         Surface::Parameter,
-        "greet.user_id",
-        "str",
+        ("greet.user_id", "str"),
     );
     let document = as_json(
-        &outcome(report(vec![v], vec![], 1, vec![])),
+        &outcome(report(vec![flagged], vec![], 1, vec![])),
         &json_options(),
     );
     assert_eq!(
         document["violations"],
         serde_json::json!([{
-            "path": "a.py", "line": 2, "column": 7, "code": "NOPRIM001", "surface": "parameter",
+            "path": "a.py", "line": 2_i32, "column": 7_i32, "code": "NOPRIM001", "surface": "parameter",
             "name": "user_id", "qualname": "greet.user_id", "annotation": "str",
         }])
     );
 }
 
 #[test]
-fn test_json_is_byte_for_byte_pydantic() {
-    // `model_dump_json(indent=2)` as Python emits it: non-ASCII raw, controls escaped.
-    let v = violation(
-        "é.py",
+fn json_is_byte_for_byte_pydantic() {
+    let flagged = violation(
+        "\u{e9}.py",
         "NOPRIM001",
-        2,
-        7,
+        (2, 7),
         Surface::Parameter,
-        "greet.user_id",
-        "Literal['\u{1f}']",
+        ("greet.user_id", "Literal['\u{1f}']"),
     );
     let out = rendered(
-        &outcome(report(vec![v], vec![], 1, vec![])),
+        &outcome(report(vec![flagged], vec![], 1, vec![])),
         &json_options(),
     );
-    let expected = "{\n  \"violations\": [\n    {\n      \"path\": \"é.py\",\n      \"line\": 2,\n      \"column\": 7,\n      \"code\": \"NOPRIM001\",\n      \"surface\": \"parameter\",\n      \"name\": \"user_id\",\n      \"qualname\": \"greet.user_id\",\n      \"annotation\": \"Literal['\\u001f']\"\n    }\n  ],\n  \"errors\": []\n}";
+    let expected = "{\n  \"violations\": [\n    {\n      \"path\": \"\u{e9}.py\",\n      \"line\": 2,\n      \"column\": 7,\n      \"code\": \"NOPRIM001\",\n      \"surface\": \"parameter\",\n      \"name\": \"user_id\",\n      \"qualname\": \"greet.user_id\",\n      \"annotation\": \"Literal['\\u001f']\"\n    }\n  ],\n  \"errors\": []\n}";
     assert_eq!(out.stdout, vec![expected]);
 }
 
 #[test]
-fn test_json_is_parseable_with_nothing_to_report() {
+fn json_is_parseable_with_nothing_to_report() {
     let document = as_json(&outcome(nothing()), &json_options());
     assert_eq!(
         document,
@@ -640,17 +637,17 @@ fn test_json_is_parseable_with_nothing_to_report() {
 }
 
 #[test]
-fn test_json_keeps_file_errors_out_of_the_violations() {
-    let r = report(vec![], vec![error("b.py", 3)], 1, vec![]);
-    let document = as_json(&outcome(r), &json_options());
+fn json_keeps_file_errors_out_of_the_violations() {
+    let made = report(vec![], vec![error("b.py", 3)], 1, vec![]);
+    let document = as_json(&outcome(made), &json_options());
     assert_eq!(
         document["errors"],
-        serde_json::json!([{"path": "b.py", "line": 3, "column": 1, "message": "syntax error: invalid syntax"}])
+        serde_json::json!([{"path": "b.py", "line": 3_i32, "column": 1_i32, "message": "syntax error: invalid syntax"}])
     );
 }
 
 #[test]
-fn test_json_still_summarises_on_stderr() {
+fn json_still_summarises_on_stderr() {
     assert!(
         rendered(&outcome(one_violation()), &json_options()).stderr[0]
             .ends_with("found 1 violation")
@@ -658,13 +655,13 @@ fn test_json_still_summarises_on_stderr() {
 }
 
 #[test]
-fn test_exit_code_follows_the_diagnostics() {
+fn exit_code_follows_the_diagnostics() {
     let cases = vec![
-        (outcome(nothing()), 0),
-        (outcome(one_violation()), 1),
+        (outcome(nothing()), 0_i32),
+        (outcome(one_violation()), 1_i32),
         (
             outcome(report(vec![], vec![error("a.py", 1)], 1, vec![])),
-            1,
+            1_i32,
         ),
         (
             RunOutcome {
@@ -672,7 +669,7 @@ fn test_exit_code_follows_the_diagnostics() {
                 stale: 0,
                 written: Some(wrote_single(1)),
             },
-            0,
+            0_i32,
         ),
         (
             RunOutcome {
@@ -680,27 +677,27 @@ fn test_exit_code_follows_the_diagnostics() {
                 stale: 1,
                 written: None,
             },
-            1,
+            1_i32,
         ),
     ];
-    for (o, expected) in cases {
-        assert_eq!(loud(&o).exit_code, expected);
+    for (run, expected) in cases {
+        assert_eq!(loud(&run).exit_code, expected);
     }
 }
 
 #[test]
-fn test_baseline_applied_reports_what_the_baseline_left() {
+fn baseline_applied_reports_what_the_baseline_left() {
     let base = one_violation();
-    let applied = crate::model::BaselineOutcome {
+    let applied = BaselineOutcome {
         reported: vec![],
         suppressed: suppressed(SuppressionReason::Baseline, 1),
         stale: vec![],
-        regenerated: Default::default(),
-        touched: Default::default(),
+        regenerated: BTreeSet::default(),
+        touched: BTreeSet::default(),
     };
-    let o = baseline_applied(&base, &applied);
+    let run = baseline_applied(&base, &applied);
     assert_eq!(
-        loud(&o).stderr,
+        loud(&run).stderr,
         vec!["Checked 1 file in 500ms - no violations, 1 suppressed"]
     );
 }

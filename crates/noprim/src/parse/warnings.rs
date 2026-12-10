@@ -1,14 +1,11 @@
-//! The SyntaxWarnings `ast.parse` emits, and what Python's `warnings` machinery in the
-//! noprim CLI process does with them: the filters `PYTHONWARNINGS` installs, the
-//! per-process "once" registry, and `warnings.formatwarning`'s two-line output with the
-//! source line `linecache` re-reads from disk.
-//!
-//! `ast.parse` warns through `PyErr_WarnExplicitObject` with no registry, so the
-//! "default" and "module" actions print every occurrence; only "once" deduplicates.
-
-use std::collections::HashSet;
-use std::io::Write;
-use std::sync::{Mutex, OnceLock};
+use core::array;
+use core::cell::RefCell;
+use core::fmt::Write as _;
+use core::mem;
+use std::collections::BTreeSet;
+use std::fs::read as read_file;
+use std::io::{Write as _, stderr};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -20,7 +17,6 @@ pub enum Action {
     Error,
 }
 
-/// One warning as `ast.parse` raised it, with the action the filters chose.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxWarning {
     pub lineno: u32,
@@ -31,73 +27,72 @@ pub struct SyntaxWarning {
 #[derive(Debug)]
 struct Filter {
     action: Action,
-    /// Lowercased literal the message must start with (`re.escape`, `re.I`, `match`).
     message: Option<String>,
-    /// Whether the category is SyntaxWarning or one of its bases.
     category_matches: bool,
-    /// The module (the filename without `.py`) must equal this.
     module: Option<String>,
     lineno: u64,
 }
 
 static FILTERS: OnceLock<Vec<Filter>> = OnceLock::new();
-static ONCE: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+static ONCE: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 
 thread_local! {
-    static FILENAME: std::cell::RefCell<String> = std::cell::RefCell::new("<unknown>".into());
+    static FILENAME: RefCell<String> = RefCell::new("<unknown>".into());
 }
 
-/// Run `work` with `filename` as the name `ast.parse` is given, which warnings carry.
-pub fn with_filename<T>(filename: &str, work: impl FnOnce() -> T) -> T {
-    let previous = FILENAME.with(|f| std::mem::replace(&mut *f.borrow_mut(), filename.into()));
+pub fn with_filename<T, W>(filename: &str, work: W) -> T
+where
+    W: FnOnce() -> T,
+{
+    let previous = FILENAME.with(|cell| mem::replace(&mut *cell.borrow_mut(), filename.into()));
     let result = work();
-    FILENAME.with(|f| *f.borrow_mut() = previous);
+    FILENAME.with(|cell| *cell.borrow_mut() = previous);
     result
 }
 
-pub(super) fn current_filename() -> String {
-    FILENAME.with(|f| f.borrow().clone())
+#[must_use]
+pub fn current_filename() -> String {
+    FILENAME.with(|cell| cell.borrow().clone())
 }
 
-/// Whether any filter could turn a SyntaxWarning into an error.
-pub(super) fn errors_possible() -> bool {
+pub fn errors_possible() -> bool {
     FILTERS.get().is_some_and(|filters| {
         filters
             .iter()
-            .any(|f| f.action == Action::Error && f.category_matches)
+            .any(|filter| filter.action == Action::Error && filter.category_matches)
     })
 }
 
-/// What the filters decide for one warning, as `warn_explicit` would.
 #[derive(Clone, Debug)]
-pub(super) struct Policy {
+pub struct Policy {
     module: String,
-    /// Overrides the filters, for tests.
     force: Option<Action>,
 }
 
 impl Policy {
-    pub fn for_filename(filename: &str) -> Policy {
-        // `normalize_module`: the filename minus a `.py` suffix.
+    #[must_use]
+    pub fn for_filename(filename: &str) -> Self {
         let module = match filename.strip_suffix(".py") {
-            Some(stem) if filename.chars().count() >= 3 => stem.to_string(),
-            _ if filename.is_empty() => "<unknown>".to_string(),
-            _ => filename.to_string(),
+            Some(stem) if filename.chars().count() >= 3 => stem.to_owned(),
+            _ if filename.is_empty() => "<unknown>".to_owned(),
+            _ => filename.to_owned(),
         };
-        Policy {
+        Self {
             module,
             force: None,
         }
     }
 
     #[cfg(test)]
-    pub fn forcing(action: Action) -> Policy {
-        Policy {
+    #[must_use]
+    pub fn forcing(action: Action) -> Self {
+        Self {
             module: "<unknown>".into(),
             force: Some(action),
         }
     }
 
+    #[must_use]
     pub fn action(&self, msg: &str, lineno: u32) -> Action {
         if let Some(action) = self.force {
             return action;
@@ -108,7 +103,10 @@ impl Policy {
                 .message
                 .as_ref()
                 .is_none_or(|prefix| msg.to_lowercase().starts_with(prefix.as_str()));
-            let module_ok = filter.module.as_ref().is_none_or(|m| *m == self.module);
+            let module_ok = filter
+                .module
+                .as_ref()
+                .is_none_or(|module| *module == self.module);
             let lineno_ok = filter.lineno == 0 || filter.lineno == u64::from(lineno);
             if message_ok && module_ok && filter.category_matches && lineno_ok {
                 return filter.action;
@@ -133,7 +131,6 @@ const WARNING_CLASSES: &[&str] = &[
     "Warning",
 ];
 
-/// Builtins that exist but are not Warning subclasses.
 const OTHER_BUILTINS: &str = "ArithmeticError AssertionError AttributeError BaseException \
     BaseExceptionGroup BlockingIOError BrokenPipeError BufferError ChildProcessError \
     ConnectionAbortedError ConnectionError ConnectionRefusedError ConnectionResetError EOFError \
@@ -153,7 +150,6 @@ const OTHER_BUILTINS: &str = "ArithmeticError AssertionError AttributeError Base
     locals map max memoryview min next object oct open ord pow print property quit range \
     repr reversed round set setattr slice sorted staticmethod str sum super tuple type vars zip";
 
-/// Python's `repr` of a str, enough for option error messages.
 fn py_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
         '"'
@@ -161,136 +157,145 @@ fn py_repr(text: &str) -> String {
         '\''
     };
     let mut out = String::from(quote);
-    for c in text.chars() {
-        match c {
+    for character in text.chars() {
+        match character {
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
-            c if c == quote => {
+            _ if character == quote => {
                 out.push('\\');
-                out.push(c);
+                out.push(character);
             }
-            c if !super::tokenizer::is_printable(c as u32) => {
-                let n = c as u32;
-                if n < 0x100 {
-                    out.push_str(&format!("\\x{n:02x}"));
-                } else if n < 0x10000 {
-                    out.push_str(&format!("\\u{n:04x}"));
-                } else {
-                    out.push_str(&format!("\\U{n:08x}"));
-                }
+            _ if !super::tokenizer::is_printable(u32::from(character)) => {
+                push_escape(&mut out, character);
             }
-            c => out.push(c),
+            _ => out.push(character),
         }
     }
     out.push(quote);
     out
 }
 
-/// `str.strip()`: Python's whitespace also covers the four separators U+001C..U+001F.
-pub(super) fn py_strip(text: &str) -> &str {
-    text.trim_matches(|c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+fn push_escape(out: &mut String, character: char) {
+    let n = u32::from(character);
+    if n < 0x100 {
+        write!(out, "\\x{n:02x}").unwrap_or_default();
+    } else if n < 0x1_0000 {
+        write!(out, "\\u{n:04x}").unwrap_or_default();
+    } else {
+        write!(out, "\\U{n:08x}").unwrap_or_default();
+    }
 }
 
-/// `warnings._setoption` for one `-W`/`PYTHONWARNINGS` item.
+#[must_use]
+pub fn py_strip(text: &str) -> &str {
+    text.trim_matches(|character: char| {
+        character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
+    })
+}
+
 fn parse_option(arg: &str) -> Result<Filter, String> {
-    let mut parts: Vec<&str> = arg.split(':').collect();
-    if parts.len() > 5 {
+    if arg.split(':').count() > 5 {
         return Err(format!("too many fields (max 5): {}", py_repr(arg)));
     }
-    parts.resize(5, "");
-    let [action, message, category, module, lineno] = [0, 1, 2, 3, 4].map(|i| py_strip(parts[i]));
-    let action = if action.is_empty() {
-        Action::Default
-    } else {
-        [
-            ("default", Action::Default),
-            ("always", Action::Always),
-            ("all", Action::Always),
-            ("ignore", Action::Ignore),
-            ("module", Action::Module),
-            ("once", Action::Once),
-            ("error", Action::Error),
-        ]
-        .iter()
-        .find(|(name, _)| name.starts_with(action))
-        .map(|(_, a)| *a)
-        .ok_or_else(|| format!("invalid action: {}", py_repr(action)))?
-    };
-    let category_matches = if category.is_empty() {
-        true
-    } else {
-        let (module_name, class) = match category.rsplit_once('.') {
-            Some((m, c)) => (Some(m), c),
-            None => (None, category),
-        };
-        match module_name {
-            // Anything outside builtins would need an import; treat it as a category
-            // that exists and is not SyntaxWarning's.
-            Some(m) if m != "builtins" => false,
-            _ => {
-                if WARNING_CLASSES.contains(&class) {
-                    matches!(class, "SyntaxWarning" | "Warning")
-                } else if OTHER_BUILTINS.split_whitespace().any(|b| b == class) {
-                    return Err(format!("invalid warning category: {}", py_repr(category)));
-                } else {
-                    return Err(format!("unknown warning category: {}", py_repr(category)));
-                }
-            }
-        }
-    };
-    let lineno = if lineno.is_empty() {
-        0
-    } else {
-        lineno
-            .replace('_', "")
-            .trim_start_matches('+')
-            .parse::<u64>()
-            .map_err(|_| format!("invalid lineno {}", py_repr(lineno)))?
-    };
+    let mut parts = arg.split(':').map(py_strip);
+    let [action_name, message, category, module, lineno_text]: [&str; 5] =
+        array::from_fn(|_| parts.next().unwrap_or(""));
+    let action = parse_action(action_name)?;
+    let category_matches = parse_category(category)?;
+    let lineno = parse_lineno(lineno_text)?;
     Ok(Filter {
         action,
         message: (!message.is_empty()).then(|| message.to_lowercase()),
         category_matches,
-        module: (!module.is_empty()).then(|| module.to_string()),
+        module: (!module.is_empty()).then(|| module.to_owned()),
         lineno,
     })
 }
 
-/// Install the filters `PYTHONWARNINGS` asks for, as the interpreter does at startup.
-/// Returns the lines Python prints for options it rejects, in order.
+fn parse_action(name: &str) -> Result<Action, String> {
+    if name.is_empty() {
+        return Ok(Action::Default);
+    }
+    [
+        ("default", Action::Default),
+        ("always", Action::Always),
+        ("all", Action::Always),
+        ("ignore", Action::Ignore),
+        ("module", Action::Module),
+        ("once", Action::Once),
+        ("error", Action::Error),
+    ]
+    .iter()
+    .find(|(candidate, _)| candidate.starts_with(name))
+    .map(|&(_, chosen)| chosen)
+    .ok_or_else(|| format!("invalid action: {}", py_repr(name)))
+}
+
+fn parse_category(category: &str) -> Result<bool, String> {
+    if category.is_empty() {
+        return Ok(true);
+    }
+    let (module_name, class) = match category.rsplit_once('.') {
+        Some((module_path, class_name)) => (Some(module_path), class_name),
+        None => (None, category),
+    };
+    match module_name {
+        Some(module_path) if module_path != "builtins" => Ok(false),
+        _ if WARNING_CLASSES.contains(&class) => Ok(matches!(class, "SyntaxWarning" | "Warning")),
+        _ if OTHER_BUILTINS
+            .split_whitespace()
+            .any(|builtin| builtin == class) =>
+        {
+            Err(format!("invalid warning category: {}", py_repr(category)))
+        }
+        _ => Err(format!("unknown warning category: {}", py_repr(category))),
+    }
+}
+
+fn parse_lineno(text: &str) -> Result<u64, String> {
+    if text.is_empty() {
+        return Ok(0);
+    }
+    text.replace('_', "")
+        .trim_start_matches('+')
+        .parse::<u64>()
+        .map_err(|_parse_error| format!("invalid lineno {}", py_repr(text)))
+}
+
 pub fn configure(pythonwarnings: Option<&str>) -> Vec<String> {
     let mut filters = Vec::new();
     let mut complaints = Vec::new();
     for item in pythonwarnings
         .unwrap_or("")
         .split(',')
-        .filter(|i| !i.is_empty())
+        .filter(|item| !item.is_empty())
     {
         match parse_option(item) {
-            // Each option is inserted at the front, so later ones win.
             Ok(filter) => filters.insert(0, filter),
             Err(message) => complaints.push(format!("Invalid -W option ignored: {message}")),
         }
     }
-    let _ = FILTERS.set(filters);
+    FILTERS.set(filters).unwrap_or_default();
     complaints
 }
 
-/// `tokenize.open` + `readlines`, as `linecache.updatecache` reads a file.
 fn linecache_lines(filename: &str) -> Vec<String> {
     if filename.is_empty() || (filename.starts_with('<') && filename.ends_with('>')) {
         return Vec::new();
     }
-    let Ok(bytes) = std::fs::read(filename) else {
+    let Ok(bytes) = read_file(filename) else {
         return Vec::new();
     };
     let Some(text) = decode_for_linecache(&bytes) else {
         return Vec::new();
     };
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_string).collect();
+    let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+    let mut lines: Vec<String> = normalized
+        .split_inclusive('\n')
+        .map(str::to_owned)
+        .collect();
     match lines.last_mut() {
         None => lines.push("\n".into()),
         Some(last) if !last.ends_with('\n') => last.push('\n'),
@@ -299,27 +304,27 @@ fn linecache_lines(filename: &str) -> Vec<String> {
     lines
 }
 
-/// `tokenize.detect_encoding`, then a strict decode.
 fn decode_for_linecache(bytes: &[u8]) -> Option<String> {
-    let (bom, body) = match bytes.strip_prefix(b"\xef\xbb\xbf") {
-        Some(rest) => (true, rest),
-        None => (false, bytes),
-    };
-    let mut lines = body.split_inclusive(|&b| b == b'\n');
-    let mut encoding = None;
-    if let Some(first) = lines.next() {
-        encoding = find_cookie(first, bom)?;
-        if encoding.is_none() && is_blank(first) {
-            if let Some(second) = lines.next() {
-                encoding = find_cookie(second, bom)?;
-            }
-        }
+    let (bom, body) = bytes
+        .strip_prefix(b"\xef\xbb\xbf")
+        .map_or((false, bytes), |rest| (true, rest));
+    let mut lines = body.split_inclusive(|&byte| byte == b'\n');
+    let first = lines.next();
+    let mut cookie = first.map_or(Cookie::Absent, |line| find_cookie(line, bom));
+    if matches!(cookie, Cookie::Absent)
+        && first.is_some_and(is_blank)
+        && let Some(second) = lines.next()
+    {
+        cookie = find_cookie(second, bom);
     }
+    let encoding = match cookie {
+        Cookie::Invalid => return None,
+        Cookie::Absent => None,
+        Cookie::Found(name) => Some(name),
+    };
     match encoding.as_deref().unwrap_or("utf-8") {
         "utf-8" => String::from_utf8(body.to_vec()).ok(),
-        "iso-8859-1" => Some(body.iter().map(|&b| char::from(b)).collect()),
-        // Other ASCII-compatible codecs agree with this when the file is ASCII; the
-        // rest cannot be told apart from a failed read here.
+        "iso-8859-1" => Some(body.iter().copied().map(char::from).collect()),
         name if ascii_compatible(name) => body
             .is_ascii()
             .then(|| String::from_utf8_lossy(body).into_owned()),
@@ -327,7 +332,6 @@ fn decode_for_linecache(bytes: &[u8]) -> Option<String> {
     }
 }
 
-/// Codec names `codecs.lookup` knows (CPython 3.13's `encodings` package).
 const CODECS: &str = "037 1026 1125 1140 1250 1251 1252 1253 1254 1255 1256 1257 1258 273 424 \
     437 500 646 775 850 852 855 857 858 860 861 862 863 864 865 866 869 8859 932 936 949 950 \
     ansi_x3.4_1968 ansi_x3.4_1986 ansi_x3_4_1968 arabic ascii asmo_708 base64 base64_codec \
@@ -377,7 +381,6 @@ const CODECS: &str = "037 1026 1125 1140 1250 1251 1252 1253 1254 1255 1256 1257
     windows_1254 windows_1255 windows_1256 windows_1257 windows_1258 windows_31j \
     x_mac_japanese x_mac_korean x_mac_simp_chinese x_mac_trad_chinese zip zlib zlib_codec";
 
-/// Codecs that are not text encodings, or that do not decode ASCII as ASCII.
 const NOT_ASCII: &str = "base64 base64_codec base_64 bz2 bz2_codec hex hex_codec quopri \
     quopri_codec quoted_printable quotedprintable rot13 rot_13 uu uu_codec zip zlib \
     zlib_codec undefined unicode_escape raw_unicode_escape idna punycode u16 u32 utf16 \
@@ -388,59 +391,63 @@ const NOT_ASCII: &str = "base64 base64_codec base_64 bz2 bz2_codec hex hex_codec
     ebcdic_cp_ch ebcdic_cp_he ebcdic_cp_nl ebcdic_cp_us ebcdic_cp_wt ibm037 ibm039 \
     ibm1026 ibm1140 ibm273 ibm424 ibm500 hz hz_gb hz_gb_2312 hzgb";
 
-/// `codecs.lookup(name)` succeeds and the codec decodes ASCII bytes as ASCII.
 fn ascii_compatible(name: &str) -> bool {
-    // `encodings.normalize_encoding`, after `codecs.lookup` lowercases.
     let mut norm = String::new();
     let mut punct = false;
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() || c == '.' {
+    for character in name.to_lowercase().chars() {
+        if character.is_ascii_alphanumeric() || character == '.' {
             if punct && !norm.is_empty() {
                 norm.push('_');
             }
-            norm.push(c);
+            norm.push(character);
             punct = false;
         } else {
             punct = true;
         }
     }
-    let known = |n: &str| CODECS.split_whitespace().any(|c| c == n);
+    let known = |candidate: &str| CODECS.split_whitespace().any(|codec| codec == candidate);
     let found = [norm.clone(), norm.replace('.', "_")]
         .into_iter()
-        .find(|n| known(n));
-    found.is_some_and(|n| !NOT_ASCII.split_whitespace().any(|c| c == n))
+        .find(|candidate| known(candidate));
+    found.is_some_and(|codec| !NOT_ASCII.split_whitespace().any(|other| other == codec))
 }
 
 fn is_blank(line: &[u8]) -> bool {
-    let rest: &[u8] = {
-        let start = line
-            .iter()
-            .position(|b| !matches!(b, b' ' | b'\t' | b'\x0c'))
-            .unwrap_or(line.len());
-        &line[start..]
-    };
-    rest.is_empty() || matches!(rest[0], b'#' | b'\r' | b'\n')
+    let first = line
+        .iter()
+        .find(|byte| !matches!(byte, b' ' | b'\t' | b'\x0c'));
+    matches!(first, None | Some(b'#' | b'\r' | b'\n'))
 }
 
-/// `find_cookie`: `Some(None)` for no cookie, `None` when detection raises SyntaxError.
-fn find_cookie(line: &[u8], bom: bool) -> Option<Option<String>> {
-    let text = std::str::from_utf8(line).ok()?;
+enum Cookie {
+    Absent,
+    Found(String),
+    Invalid,
+}
+
+fn find_cookie(line: &[u8], bom: bool) -> Cookie {
+    let Ok(text) = str::from_utf8(line) else {
+        return Cookie::Invalid;
+    };
     let rest = text.trim_start_matches([' ', '\t', '\x0c']);
     if !rest.starts_with('#') {
-        return Some(None);
+        return Cookie::Absent;
     }
-    // `#.*?coding[:=][ \t]*([-\w.]+)`: the first "coding" that leads to a name.
-    let name = rest.match_indices("coding").find_map(|(i, _)| {
-        let after = rest[i + 6..].strip_prefix([':', '='])?;
-        let after = after.trim_start_matches([' ', '\t']);
-        let name: String = after
+    let found = rest.match_indices("coding").find_map(|(index, needle)| {
+        let name: String = rest
+            .get(index..)?
+            .strip_prefix(needle)?
+            .strip_prefix([':', '='])?
+            .trim_start_matches([' ', '\t'])
             .chars()
-            .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            .take_while(|character| {
+                character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+            })
             .collect();
         (!name.is_empty()).then_some(name)
     });
-    let Some(name) = name else {
-        return Some(None);
+    let Some(name) = found else {
+        return Cookie::Absent;
     };
     let lowered = name
         .chars()
@@ -449,53 +456,55 @@ fn find_cookie(line: &[u8], bom: bool) -> Option<Option<String>> {
         .to_lowercase()
         .replace('_', "-");
     let normal = if lowered == "utf-8" || lowered.starts_with("utf-8-") {
-        "utf-8".to_string()
+        "utf-8".to_owned()
     } else if ["latin-1", "iso-8859-1", "iso-latin-1"].contains(&lowered.as_str())
         || ["latin-1-", "iso-8859-1-", "iso-latin-1-"]
             .iter()
-            .any(|p| lowered.starts_with(p))
+            .any(|prefix| lowered.starts_with(prefix))
     {
-        "iso-8859-1".to_string()
+        "iso-8859-1".to_owned()
     } else {
         name
     };
     if bom && normal != "utf-8" {
-        return None;
+        return Cookie::Invalid;
     }
-    Some(Some(normal))
+    Cookie::Found(normal)
 }
 
-/// Print `warnings` the way the noprim CLI process would, as `ast.parse` raised them
-/// for `filename`.
 pub fn print(filename: &str, warnings: &[SyntaxWarning]) {
     if warnings.is_empty() {
         return;
     }
     let mut out = String::new();
-    let mut lines: Option<Vec<String>> = None;
+    let mut cached_lines: Option<Vec<String>> = None;
     for warning in warnings {
-        if warning.action == Action::Once {
-            let mut once = ONCE.lock().expect("once registry");
-            if !once
-                .get_or_insert_with(HashSet::new)
+        if warning.action == Action::Once
+            && !ONCE
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
                 .insert(warning.msg.clone())
-            {
-                continue;
-            }
+        {
+            continue;
         }
-        out.push_str(&format!(
-            "{filename}:{}: SyntaxWarning: {}\n",
+        writeln!(
+            out,
+            "{filename}:{}: SyntaxWarning: {}",
             warning.lineno, warning.msg
-        ));
-        let lines = lines.get_or_insert_with(|| linecache_lines(filename));
-        let index = warning.lineno as usize;
-        if let Some(line) = (index >= 1).then(|| lines.get(index - 1)).flatten() {
-            if !line.is_empty() {
-                out.push_str(&format!("  {}\n", py_strip(line)));
-            }
+        )
+        .unwrap_or_default();
+        let lines = cached_lines.get_or_insert_with(|| linecache_lines(filename));
+        let line = usize::try_from(warning.lineno)
+            .ok()
+            .and_then(|lineno| lineno.checked_sub(1))
+            .and_then(|index| lines.get(index));
+        if let Some(text) = line
+            && !text.is_empty()
+        {
+            writeln!(out, "  {}", py_strip(text)).unwrap_or_default();
         }
     }
-    let mut stderr = std::io::stderr().lock();
-    let _ = stderr.write_all(out.as_bytes());
-    let _ = stderr.flush();
+    let mut stderr = stderr().lock();
+    stderr.write_all(out.as_bytes()).unwrap_or_default();
+    stderr.flush().unwrap_or_default();
 }

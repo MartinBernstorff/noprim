@@ -4,7 +4,7 @@
     "jobs": [
       ["noprim-rs:parity-corpus"],
       ["noprim-rs:parity"],
-      ["noprim-rs:test", "noprim-rs:lint", "noprim-rs:format-check"],
+      ["noprim-rs:test", "noprim-rs:lint", "noprim-rs:doc", "noprim-rs:format-check"],
       [
         "noprim-cli:format-check",
         "noprim-cli:lint",
@@ -29,6 +29,7 @@
         "root:lint",
         "root:modularity",
         "root:noprim",
+        "root:rust-policy",
         "root:smoke",
         "root:test"
       ]

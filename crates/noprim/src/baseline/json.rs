@@ -1,57 +1,54 @@
-//! Reading a baseline document the way `_Document.model_validate_json` does, and
-//! writing one the way `json.dumps(document, indent=2)` does.
-//!
-//! pydantic parses with jiter, which is laxer than `serde_json` in ways a hand-edited
-//! file can reach (`NaN`, `Infinity`, integers of any size), and validates in lax
-//! mode, where a version may be `2.0`, `"2"` or `true`. Both are reproduced here
-//! rather than approximated, since the difference decides between "not a valid
-//! noprim baseline" and "unsupported baseline version".
 use crate::model::{
     AnnotationText, BaselineKey, Filename, Qualname, RuleCode, Surface, SurfaceKey,
 };
+use core::fmt;
+use core::fmt::Write as _;
+use core::str::from_utf8;
+use indexmap::IndexMap;
 
 #[derive(Clone, Debug, PartialEq)]
 enum Value {
     Null,
     Bool(bool),
-    /// An integer literal: optional `-`, then digits.
     Int(String),
     Float(f64),
     Str(String),
-    Array(Vec<Value>),
-    /// Every pair, duplicates included, in document order.
-    Object(Vec<(String, Value)>),
+    Array(Vec<Self>),
+    Object(Vec<(String, Self)>),
 }
 
-struct Parser<'a> {
-    bytes: &'a [u8],
-    text: &'a str,
-    at: usize,
+struct Parser<'doc> {
+    rest: &'doc str,
     depth: usize,
 }
 
-/// jiter's recursion limit, counting the document's own object: pydantic accepts 200
-/// arrays nested inside it and rejects 201.
 const MAX_DEPTH: usize = 201;
 
-impl<'a> Parser<'a> {
+impl<'doc> Parser<'doc> {
     fn skip_whitespace(&mut self) {
-        while let Some(b' ' | b'\t' | b'\n' | b'\r') = self.bytes.get(self.at) {
-            self.at += 1;
-        }
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\n', '\r']);
     }
 
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.at).copied()
+    const fn peek(&self) -> Option<u8> {
+        self.rest.as_bytes().first().copied()
+    }
+
+    fn next_char(&mut self) -> Option<char> {
+        let mut chars = self.rest.chars();
+        let character = chars.next();
+        self.rest = chars.as_str();
+        character
     }
 
     fn literal(&mut self, word: &str) -> Option<()> {
-        if self.text[self.at..].starts_with(word) {
-            self.at += word.len();
-            Some(())
-        } else {
-            None
-        }
+        self.rest = self.rest.strip_prefix(word)?;
+        Some(())
+    }
+
+    fn take(&mut self, count: usize) -> Option<&'doc str> {
+        let (taken, after) = self.rest.split_at_checked(count)?;
+        self.rest = after;
+        Some(taken)
     }
 
     fn value(&mut self) -> Option<Value> {
@@ -67,28 +64,31 @@ impl<'a> Parser<'a> {
             b'I' => self
                 .literal("Infinity")
                 .map(|()| Value::Float(f64::INFINITY)),
-            b'-' if self.text[self.at..].starts_with("-Infinity") => {
-                self.at += "-Infinity".len();
-                Some(Value::Float(f64::NEG_INFINITY))
-            }
+            b'-' if self.rest.starts_with("-Infinity") => self
+                .literal("-Infinity")
+                .map(|()| Value::Float(f64::NEG_INFINITY)),
             b'-' | b'0'..=b'9' => self.number(),
             _ => None,
         }
     }
 
     fn nested(&mut self) -> Option<()> {
-        self.depth += 1;
+        self.depth = self.depth.strict_add(1);
         (self.depth <= MAX_DEPTH).then_some(())
+    }
+
+    fn close(&mut self) {
+        let _bracket = self.next_char();
+        self.depth = self.depth.strict_sub(1);
     }
 
     fn object(&mut self) -> Option<Value> {
         self.nested()?;
-        self.at += 1;
+        let _brace = self.next_char();
         let mut pairs = Vec::new();
         self.skip_whitespace();
         if self.peek()? == b'}' {
-            self.at += 1;
-            self.depth -= 1;
+            self.close();
             return Some(Value::Object(pairs));
         }
         loop {
@@ -101,15 +101,16 @@ impl<'a> Parser<'a> {
             if self.peek()? != b':' {
                 return None;
             }
-            self.at += 1;
+            let _colon = self.next_char();
             let value = self.value()?;
             pairs.push((key, value));
             self.skip_whitespace();
             match self.peek()? {
-                b',' => self.at += 1,
+                b',' => {
+                    let _comma = self.next_char();
+                }
                 b'}' => {
-                    self.at += 1;
-                    self.depth -= 1;
+                    self.close();
                     return Some(Value::Object(pairs));
                 }
                 _ => return None,
@@ -119,22 +120,22 @@ impl<'a> Parser<'a> {
 
     fn array(&mut self) -> Option<Value> {
         self.nested()?;
-        self.at += 1;
+        let _bracket = self.next_char();
         let mut items = Vec::new();
         self.skip_whitespace();
         if self.peek()? == b']' {
-            self.at += 1;
-            self.depth -= 1;
+            self.close();
             return Some(Value::Array(items));
         }
         loop {
             items.push(self.value()?);
             self.skip_whitespace();
             match self.peek()? {
-                b',' => self.at += 1,
+                b',' => {
+                    let _comma = self.next_char();
+                }
                 b']' => {
-                    self.at += 1;
-                    self.depth -= 1;
+                    self.close();
                     return Some(Value::Array(items));
                 }
                 _ => return None,
@@ -143,160 +144,148 @@ impl<'a> Parser<'a> {
     }
 
     fn hex4(&mut self) -> Option<u32> {
-        let digits = self.text.get(self.at..self.at + 4)?;
-        if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let digits = self.rest.get(..4)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return None;
         }
-        self.at += 4;
+        let _digits = self.take(4)?;
         u32::from_str_radix(digits, 16).ok()
     }
 
+    fn unicode_escape(&mut self) -> Option<char> {
+        let first = self.hex4()?;
+        let code = match first {
+            0xd800..=0xdbff => {
+                self.literal("\\u")?;
+                let second = self.hex4()?;
+                if !(0xdc00..=0xdfff).contains(&second) {
+                    return None;
+                }
+                first
+                    .strict_sub(0xd800)
+                    .strict_mul(0x400)
+                    .strict_add(second.strict_sub(0xdc00))
+                    .strict_add(0x10000)
+            }
+            0xdc00..=0xdfff => return None,
+            code => code,
+        };
+        char::from_u32(code)
+    }
+
+    fn escape(&mut self) -> Option<char> {
+        match self.next_char()? {
+            '"' => Some('"'),
+            '\\' => Some('\\'),
+            '/' => Some('/'),
+            'b' => Some('\x08'),
+            'f' => Some('\x0c'),
+            'n' => Some('\n'),
+            'r' => Some('\r'),
+            't' => Some('\t'),
+            'u' => self.unicode_escape(),
+            _ => None,
+        }
+    }
+
     fn string(&mut self) -> Option<String> {
-        self.at += 1;
+        let _quote = self.next_char();
         let mut out = String::new();
         loop {
-            let c = self.text[self.at..].chars().next()?;
-            self.at += c.len_utf8();
-            match c {
+            match self.next_char()? {
                 '"' => return Some(out),
-                '\\' => {
-                    let escape = self.peek()?;
-                    self.at += 1;
-                    match escape {
-                        b'"' => out.push('"'),
-                        b'\\' => out.push('\\'),
-                        b'/' => out.push('/'),
-                        b'b' => out.push('\x08'),
-                        b'f' => out.push('\x0c'),
-                        b'n' => out.push('\n'),
-                        b'r' => out.push('\r'),
-                        b't' => out.push('\t'),
-                        b'u' => {
-                            let first = self.hex4()?;
-                            let code = match first {
-                                0xd800..=0xdbff => {
-                                    if !self.text[self.at..].starts_with("\\u") {
-                                        return None;
-                                    }
-                                    self.at += 2;
-                                    let second = self.hex4()?;
-                                    if !(0xdc00..=0xdfff).contains(&second) {
-                                        return None;
-                                    }
-                                    0x10000 + ((first - 0xd800) << 10) + (second - 0xdc00)
-                                }
-                                0xdc00..=0xdfff => return None,
-                                code => code,
-                            };
-                            out.push(char::from_u32(code)?);
-                        }
-                        _ => return None,
-                    }
-                }
-                c if (c as u32) < 0x20 => return None,
-                c => out.push(c),
+                '\\' => out.push(self.escape()?),
+                '\u{0}'..='\u{1f}' => return None,
+                character => out.push(character),
             }
         }
     }
 
-    fn digits(&mut self) -> usize {
-        let start = self.at;
-        while let Some(b'0'..=b'9') = self.peek() {
-            self.at += 1;
-        }
-        self.at - start
+    fn digits(&mut self) -> &'doc str {
+        let count = self.rest.bytes().take_while(u8::is_ascii_digit).count();
+        self.take(count).unwrap_or_default()
     }
 
     fn number(&mut self) -> Option<Value> {
-        let start = self.at;
+        let start = self.rest;
         if self.peek() == Some(b'-') {
-            self.at += 1;
+            let _minus = self.next_char();
         }
-        let integral = self.at;
-        if self.digits() == 0 {
+        let integral = self.digits();
+        if integral.is_empty() || (integral.starts_with('0') && integral.len() > 1) {
             return None;
         }
-        if self.bytes[integral] == b'0' && self.at - integral > 1 {
-            return None;
-        }
-        let mut float = false;
-        if self.peek() == Some(b'.') {
-            self.at += 1;
-            if self.digits() == 0 {
+        let fraction = self.peek() == Some(b'.');
+        if fraction {
+            let _point = self.next_char();
+            if self.digits().is_empty() {
                 return None;
             }
-            float = true;
         }
-        if let Some(b'e' | b'E') = self.peek() {
-            self.at += 1;
+        let exponent = matches!(self.peek(), Some(b'e' | b'E'));
+        if exponent {
+            let _marker = self.next_char();
             if let Some(b'+' | b'-') = self.peek() {
-                self.at += 1;
+                let _sign = self.next_char();
             }
-            if self.digits() == 0 {
+            if self.digits().is_empty() {
                 return None;
             }
-            float = true;
         }
-        let spelled = &self.text[start..self.at];
-        if float {
+        let spelled = start.get(..start.len().strict_sub(self.rest.len()))?;
+        if fraction || exponent {
             spelled.parse::<f64>().ok().map(Value::Float)
         } else {
-            Some(Value::Int(spelled.to_string()))
+            Some(Value::Int(spelled.to_owned()))
         }
     }
 }
 
 fn parse(bytes: &[u8]) -> Option<Value> {
-    let text = std::str::from_utf8(bytes).ok()?;
     let mut parser = Parser {
-        bytes,
-        text,
-        at: 0,
+        rest: from_utf8(bytes).ok()?,
         depth: 0,
     };
     let value = parser.value()?;
     parser.skip_whitespace();
-    (parser.at == bytes.len()).then_some(value)
+    parser.rest.is_empty().then_some(value)
 }
 
-/// A validated integer, kept as text so a version of any size prints as Python would.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Version(String);
+pub struct Version(String);
 
 impl Version {
-    pub(crate) fn is_current(&self) -> bool {
+    #[must_use]
+    pub fn is_current(&self) -> bool {
         self.0 == "2"
     }
 
-    /// Below the current version.
-    pub(crate) fn is_outdated(&self) -> bool {
+    #[must_use]
+    pub fn is_outdated(&self) -> bool {
         self.0.starts_with('-') || self.0 == "0" || self.0 == "1"
     }
 }
 
-impl std::fmt::Display for Version {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+impl fmt::Display for Version {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
     }
 }
 
-/// Sign and digits, without leading zeros, `-0` folded into `0`.
 fn canonical(negative: bool, digits: &str) -> Version {
     let trimmed = digits.trim_start_matches('0');
     if trimmed.is_empty() {
-        return Version("0".to_string());
+        return Version("0".to_owned());
     }
     Version(format!("{}{trimmed}", if negative { "-" } else { "" }))
 }
 
-/// Python's `int()` grammar over ASCII digits: a sign, then digits with single
-/// underscores between them.
 fn integer_text(text: &str) -> Option<Version> {
-    let (negative, unsigned) = match text.as_bytes().first()? {
-        b'-' => (true, &text[1..]),
-        b'+' => (false, &text[1..]),
-        _ => (false, text),
-    };
+    let (negative, unsigned) = text
+        .strip_prefix('-')
+        .map(|rest| (true, rest))
+        .or_else(|| text.strip_prefix('+').map(|rest| (false, rest)))
+        .unwrap_or((false, text));
     if unsigned.is_empty()
         || unsigned.starts_with('_')
         || unsigned.ends_with('_')
@@ -304,53 +293,58 @@ fn integer_text(text: &str) -> Option<Version> {
     {
         return None;
     }
-    if !unsigned.bytes().all(|b| b.is_ascii_digit() || b == b'_') {
+    if !unsigned
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || byte == b'_')
+    {
         return None;
     }
-    let digits: String = unsigned.chars().filter(|c| *c != '_').collect();
+    let digits: String = unsigned
+        .chars()
+        .filter(|character| *character != '_')
+        .collect();
     if digits.len() > 4300 {
         return None;
     }
     Some(canonical(negative, &digits))
 }
 
-/// pydantic's lax `int` from a JSON value.
+fn float_int(number: f64) -> Option<Version> {
+    if !number.is_finite() || number.fract() != 0.0_f64 || number.abs() >= 2.0_f64.powi(63) {
+        return None;
+    }
+    Some(canonical(
+        number.is_sign_negative(),
+        &format!("{:.0}", number.abs()),
+    ))
+}
+
 fn as_int(value: &Value) -> Option<Version> {
     match value {
         Value::Int(spelled) => {
-            let (negative, digits) = match spelled.strip_prefix('-') {
-                Some(digits) => (true, digits),
-                None => (false, spelled.as_str()),
-            };
+            let (negative, digits) = spelled
+                .strip_prefix('-')
+                .map_or((false, spelled.as_str()), |digits| (true, digits));
             Some(canonical(negative, digits))
         }
-        Value::Float(number) => {
-            // 2**63, which no i64 reaches.
-            let limit = 9_223_372_036_854_775_808.0_f64;
-            if !number.is_finite() || number.fract() != 0.0 || *number >= limit || *number <= -limit
-            {
-                return None;
-            }
-            Some(Version((*number as i64).to_string()))
-        }
-        Value::Bool(flag) => Some(Version(if *flag { "1" } else { "0" }.to_string())),
+        Value::Float(number) => float_int(*number),
+        Value::Bool(flag) => Some(Version(if *flag { "1" } else { "0" }.to_owned())),
         Value::Str(text) => {
-            let text = text.trim();
-            if let Some(version) = integer_text(text) {
+            let trimmed = text.trim();
+            if let Some(version) = integer_text(trimmed) {
                 return Some(version);
             }
-            let (whole, fraction) = text.split_once('.')?;
-            if fraction.is_empty() || !fraction.bytes().all(|b| b == b'0') {
+            let (whole, fraction) = trimmed.split_once('.')?;
+            if fraction.is_empty() || !fraction.bytes().all(|byte| byte == b'0') {
                 return None;
             }
             integer_text(whole)
         }
-        _ => None,
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
 }
 
-/// A model field: the last pair with that key, as pydantic looks it up.
-fn field<'v>(pairs: &'v [(String, Value)], name: &str) -> Option<&'v Value> {
+fn field<'pairs>(pairs: &'pairs [(String, Value)], name: &str) -> Option<&'pairs Value> {
     pairs
         .iter()
         .rev()
@@ -361,17 +355,47 @@ fn field<'v>(pairs: &'v [(String, Value)], name: &str) -> Option<&'v Value> {
 fn string(value: Option<&Value>) -> Option<String> {
     match value? {
         Value::Str(text) => Some(text.clone()),
-        _ => None,
+        Value::Null
+        | Value::Bool(_)
+        | Value::Int(_)
+        | Value::Float(_)
+        | Value::Array(_)
+        | Value::Object(_) => None,
     }
 }
 
-pub(crate) struct Document {
-    pub(crate) version: Version,
-    pub(crate) keys: Vec<BaselineKey>,
+#[derive(Debug)]
+pub struct Document {
+    pub version: Version,
+    pub keys: Vec<BaselineKey>,
 }
 
-/// `_Document.model_validate_json(bytes)`: None where pydantic raises.
-pub(crate) fn read_document(bytes: &[u8]) -> Option<Document> {
+fn file_keys(filename: &str, entries: &Value) -> Option<Vec<BaselineKey>> {
+    let Value::Array(items) = entries else {
+        return None;
+    };
+    let mut keys = Vec::new();
+    for item in items {
+        let Value::Object(entry) = item else {
+            return None;
+        };
+        let code = string(field(entry, "code"))?;
+        let surface = Surface::parse(&string(field(entry, "surface"))?)?;
+        let qualname = string(field(entry, "qualname"))?;
+        let annotation = string(field(entry, "annotation"))?;
+        keys.push(BaselineKey {
+            filename: Filename(filename.to_owned()),
+            qualname: Qualname(qualname),
+            surface: SurfaceKey(surface),
+            annotation: AnnotationText(annotation),
+            code: RuleCode(code),
+        });
+    }
+    Some(keys)
+}
+
+#[must_use]
+pub fn read_document(bytes: &[u8]) -> Option<Document> {
     let Value::Object(top) = parse(bytes)? else {
         return None;
     };
@@ -379,30 +403,10 @@ pub(crate) fn read_document(bytes: &[u8]) -> Option<Document> {
     let Value::Object(files) = field(&top, "files")? else {
         return None;
     };
-    // A dict validates every pair, and a later duplicate replaces an earlier one.
-    let mut by_file: indexmap::IndexMap<String, Vec<BaselineKey>> = indexmap::IndexMap::new();
+    let mut by_file: IndexMap<String, Vec<BaselineKey>> = IndexMap::new();
     for (filename, entries) in files {
-        let Value::Array(entries) = entries else {
-            return None;
-        };
-        let mut keys = Vec::new();
-        for entry in entries {
-            let Value::Object(entry) = entry else {
-                return None;
-            };
-            let code = string(field(entry, "code"))?;
-            let surface = Surface::parse(&string(field(entry, "surface"))?)?;
-            let qualname = string(field(entry, "qualname"))?;
-            let annotation = string(field(entry, "annotation"))?;
-            keys.push(BaselineKey {
-                filename: Filename(filename.clone()),
-                qualname: Qualname(qualname),
-                surface: SurfaceKey(surface),
-                annotation: AnnotationText(annotation),
-                code: RuleCode(code),
-            });
-        }
-        by_file.insert(filename.clone(), keys);
+        let keys = file_keys(filename, entries)?;
+        let _replaced = by_file.insert(filename.clone(), keys);
     }
     Some(Document {
         version,
@@ -410,12 +414,11 @@ pub(crate) fn read_document(bytes: &[u8]) -> Option<Document> {
     })
 }
 
-/// `json.dumps(text)` with `ensure_ascii=True`.
 fn quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
+    let mut out = String::with_capacity(text.len().saturating_add(2));
     out.push('"');
-    for c in text.chars() {
-        match c {
+    for character in text.chars() {
+        match character {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
             '\n' => out.push_str("\\n"),
@@ -423,11 +426,11 @@ fn quoted(text: &str) -> String {
             '\t' => out.push_str("\\t"),
             '\x08' => out.push_str("\\b"),
             '\x0c' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut units = [0u16; 2];
-                for unit in c.encode_utf16(&mut units) {
-                    out.push_str(&format!("\\u{unit:04x}"));
+            ' '..='~' => out.push(character),
+            _ => {
+                let mut units = [0_u16; 2];
+                for unit in character.encode_utf16(&mut units) {
+                    write!(out, "\\u{unit:04x}").unwrap_or_default();
                 }
             }
         }
@@ -436,13 +439,18 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// `_Serialised.of(baseline)`: `keys` must be sorted.
-pub(crate) fn serialise<'k>(keys: impl IntoIterator<Item = &'k BaselineKey>) -> String {
+pub fn serialise<'key, Keys>(keys: Keys) -> String
+where
+    Keys: IntoIterator<Item = &'key BaselineKey>,
+{
     let mut groups: Vec<(&str, Vec<&BaselineKey>)> = Vec::new();
     for key in keys {
-        match groups.last_mut() {
-            Some((filename, group)) if *filename == key.filename.0 => group.push(key),
-            _ => groups.push((&key.filename.0, vec![key])),
+        if let Some((filename, group)) = groups.last_mut()
+            && *filename == key.filename.0
+        {
+            group.push(key);
+        } else {
+            groups.push((&key.filename.0, vec![key]));
         }
     }
     groups.sort_by(|left, right| left.0.cmp(right.0));
@@ -453,8 +461,8 @@ pub(crate) fn serialise<'k>(keys: impl IntoIterator<Item = &'k BaselineKey>) -> 
         out.push_str("{\n");
         let files: Vec<String> = groups
             .iter()
-            .map(|(filename, keys)| {
-                let entries: Vec<String> = keys
+            .map(|(filename, group)| {
+                let entries: Vec<String> = group
                     .iter()
                     .map(|key| {
                         format!(
@@ -481,13 +489,13 @@ mod tests {
     use super::*;
 
     fn version(document: &str) -> Option<String> {
-        read_document(document.as_bytes()).map(|document| document.version.to_string())
+        read_document(document.as_bytes()).map(|parsed| parsed.version.to_string())
     }
 
     #[test]
     fn quotes_like_json_dumps() {
         assert_eq!(
-            quoted("a\"b\\c\n\x01\x7fé\u{1f600}"),
+            quoted("a\"b\\c\n\x01\x7f\u{e9}\u{1f600}"),
             "\"a\\\"b\\\\c\\n\\u0001\\u007f\\u00e9\\ud83d\\ude00\""
         );
     }

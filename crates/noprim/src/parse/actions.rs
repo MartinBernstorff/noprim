@@ -1,69 +1,66 @@
-//! Evaluate grammar actions, which are C expressions, closely enough to reproduce what
-//! matters to acceptance and errors: the AST node kinds and positions that `invalid_*`
-//! rules inspect, the helpers that raise, and the ones that return NULL.
-//!
-//! Functions this file does not know build a generic node named after the function,
-//! which is never NULL, as almost all of CPython's AST constructors are.
-
-use std::rc::Rc;
+use core::fmt::Write as _;
 use std::sync::OnceLock;
 
 use super::grammar::ACTIONS;
-use super::peg::{Parser, Pos, V};
-use super::strings;
+use super::peg::{Parser, Pos, Value};
+use super::strings::StringHelpers as _;
 
 #[derive(Debug, Clone)]
-enum C {
+enum CExpr {
     Ident(String),
     Int(i64),
     Str(String),
     Type,
-    Call(String, Vec<C>),
-    Field(Box<C>, String),
-    Index(Box<C>, Box<C>),
-    Not(Box<C>),
-    Neg(Box<C>),
-    Bin(&'static str, Box<C>, Box<C>),
-    Cond(Box<C>, Box<C>, Box<C>),
+    Call(String, Vec<Self>),
+    Field(Box<Self>, String),
+    Index(Box<Self>, Box<Self>),
+    Not(Box<Self>),
+    Neg(Box<Self>),
+    Bin(&'static str, Box<Self>, Box<Self>),
+    Cond(Box<Self>, Box<Self>, Box<Self>),
 }
 
+const TWO_CHAR_OPERATORS: [&str; 7] = ["->", "==", "!=", "&&", "||", "<=", ">="];
+
 fn lex(text: &str) -> Vec<String> {
-    let bytes = text.as_bytes();
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if c.is_ascii_whitespace() {
-            i += 1;
-        } else if c == b'"' {
-            let start = i;
-            i += 1;
-            while bytes[i] != b'"' {
-                if bytes[i] == b'\\' {
-                    i += 1;
-                }
-                i += 1;
-            }
-            i += 1;
-            out.push(text[start..i].to_string());
-        } else if c.is_ascii_alphanumeric() || c == b'_' {
-            let start = i;
-            while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                i += 1;
-            }
-            out.push(text[start..i].to_string());
-        } else {
-            let two = &text[i..(i + 2).min(text.len())];
-            if ["->", "==", "!=", "&&", "||", "<=", ">="].contains(&two) {
-                out.push(two.to_string());
-                i += 2;
-            } else {
-                out.push((c as char).to_string());
-                i += 1;
-            }
-        }
+    let mut rest = text.trim_start_matches(|character: char| character.is_ascii_whitespace());
+    while !rest.is_empty() {
+        let (token, tail) = rest.split_at_checked(token_len(rest)).unwrap_or((rest, ""));
+        out.push(token.to_owned());
+        rest = tail.trim_start_matches(|character: char| character.is_ascii_whitespace());
     }
     out
+}
+
+fn token_len(rest: &str) -> usize {
+    let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
+    if rest.starts_with('"') {
+        string_literal_len(rest)
+    } else if rest.starts_with(is_word) {
+        rest.find(|character: char| !is_word(character))
+            .unwrap_or(rest.len())
+    } else if TWO_CHAR_OPERATORS
+        .iter()
+        .any(|operator| rest.starts_with(operator))
+    {
+        2
+    } else {
+        rest.chars().next().map_or(1, char::len_utf8)
+    }
+}
+
+fn string_literal_len(rest: &str) -> usize {
+    let mut escaped = false;
+    for (index, byte) in rest.bytes().enumerate().skip(1) {
+        match (escaped, byte) {
+            (true, _) => escaped = false,
+            (false, b'\\') => escaped = true,
+            (false, b'"') => return index.strict_add(1),
+            (false, _) => {}
+        }
+    }
+    rest.len()
 }
 
 fn is_type_name(name: &str) -> bool {
@@ -90,42 +87,59 @@ fn is_type_name(name: &str) -> bool {
 }
 
 struct CParser {
-    toks: Vec<String>,
-    i: usize,
+    tokens: Vec<String>,
+    index: usize,
 }
 
 impl CParser {
     fn peek(&self) -> &str {
-        self.toks.get(self.i).map_or("", String::as_str)
+        self.peek_at(0)
     }
 
     fn peek_at(&self, k: usize) -> &str {
-        self.toks.get(self.i + k).map_or("", String::as_str)
+        self.tokens
+            .get(self.index.strict_add(k))
+            .map_or("", String::as_str)
     }
 
     fn next(&mut self) -> String {
-        self.i += 1;
-        self.toks[self.i - 1].clone()
+        let token = self.tokens.get(self.index).cloned().unwrap_or_default();
+        self.advance();
+        token
     }
 
-    fn eat(&mut self, s: &str) {
+    const fn advance(&mut self) {
+        self.index = self.index.strict_add(1);
+    }
+
+    fn skip_stars(&mut self) {
+        while self.peek() == "*" {
+            self.advance();
+        }
+    }
+
+    fn eat(&mut self, expected: &str) {
         let got = self.next();
-        assert_eq!(got, s, "action parse: expected {s} in {:?}", self.toks);
+        assert_eq!(
+            got, expected,
+            "action parse: expected {expected} in {:?}",
+            self.tokens
+        );
     }
 
-    fn expr(&mut self) -> C {
+    fn expr(&mut self) -> CExpr {
         let cond = self.binary(0);
         if self.peek() == "?" {
-            self.next();
+            self.advance();
             let then = self.expr();
             self.eat(":");
             let otherwise = self.expr();
-            return C::Cond(Box::new(cond), Box::new(then), Box::new(otherwise));
+            return CExpr::Cond(Box::new(cond), Box::new(then), Box::new(otherwise));
         }
         cond
     }
 
-    fn binary(&mut self, level: usize) -> C {
+    fn binary(&mut self, level: usize) -> CExpr {
         const LEVELS: &[&[&str]] = &[
             &["||"],
             &["&&"],
@@ -133,47 +147,46 @@ impl CParser {
             &["<", ">", "<=", ">="],
             &["+", "-"],
         ];
-        if level == LEVELS.len() {
+        let Some(operators) = LEVELS.get(level) else {
             return self.unary();
-        }
-        let mut left = self.binary(level + 1);
-        while let Some(op) = LEVELS[level].iter().find(|op| **op == self.peek()) {
-            self.next();
-            let right = self.binary(level + 1);
-            left = C::Bin(op, Box::new(left), Box::new(right));
+        };
+        let mut left = self.binary(level.strict_add(1));
+        while let Some(operator) = operators.iter().find(|operator| **operator == self.peek()) {
+            self.advance();
+            let right = self.binary(level.strict_add(1));
+            left = CExpr::Bin(operator, Box::new(left), Box::new(right));
         }
         left
     }
 
     fn is_type_at(&self, k: usize) -> bool {
         let name = self.peek_at(k);
-        let mut j = k + 1;
-        while self.peek_at(j) == "*" {
-            j += 1;
-        }
-        is_type_name(name) || (j > k + 1 && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+        let pointer = self.peek_at(k.strict_add(1)) == "*";
+        is_type_name(name)
+            || (pointer
+                && name
+                    .chars()
+                    .all(|character| character.is_alphanumeric() || character == '_'))
     }
 
-    fn unary(&mut self) -> C {
+    fn unary(&mut self) -> CExpr {
         match self.peek() {
             "!" => {
-                self.next();
-                C::Not(Box::new(self.unary()))
+                self.advance();
+                CExpr::Not(Box::new(self.unary()))
             }
             "-" => {
-                self.next();
-                C::Neg(Box::new(self.unary()))
+                self.advance();
+                CExpr::Neg(Box::new(self.unary()))
             }
             "&" | "*" => {
-                self.next();
+                self.advance();
                 self.unary()
             }
             "(" if self.is_type_at(1) => {
-                self.next();
-                self.next();
-                while self.peek() == "*" {
-                    self.next();
-                }
+                self.advance();
+                self.advance();
+                self.skip_stars();
                 self.eat(")");
                 self.unary()
             }
@@ -181,259 +194,713 @@ impl CParser {
         }
     }
 
-    fn postfix(&mut self) -> C {
+    fn postfix(&mut self) -> CExpr {
         let mut value = self.primary();
         loop {
-            match self.peek() {
-                "(" => {
-                    let C::Ident(name) = value else {
-                        panic!("call on non-identifier")
-                    };
-                    self.next();
-                    let mut args = Vec::new();
-                    while self.peek() != ")" {
-                        if self.is_type_at(0) && matches!(self.peek_at(1), "," | ")" | "*") {
-                            self.next();
-                            while self.peek() == "*" {
-                                self.next();
-                            }
-                            args.push(C::Type);
-                        } else {
-                            args.push(self.expr());
-                        }
-                        if self.peek() == "," {
-                            self.next();
-                        }
-                    }
-                    self.eat(")");
-                    value = C::Call(name, args);
-                }
-                "->" | "." => {
-                    self.next();
-                    let field = self.next();
-                    value = C::Field(Box::new(value), field);
-                }
-                "[" => {
-                    self.next();
-                    let index = self.expr();
-                    self.eat("]");
-                    value = C::Index(Box::new(value), Box::new(index));
-                }
-                _ => return value,
+            let token = self.peek();
+            if token == "("
+                && let CExpr::Ident(name) = &value
+            {
+                let callee = name.clone();
+                self.advance();
+                value = CExpr::Call(callee, self.call_args());
+            } else if token == "->" || token == "." {
+                self.advance();
+                let field = self.next();
+                value = CExpr::Field(Box::new(value), field);
+            } else if token == "[" {
+                self.advance();
+                let index = self.expr();
+                self.eat("]");
+                value = CExpr::Index(Box::new(value), Box::new(index));
+            } else {
+                return value;
             }
         }
     }
 
-    fn primary(&mut self) -> C {
-        let tok = self.next();
-        if tok == "(" {
+    fn call_args(&mut self) -> Vec<CExpr> {
+        let mut args = Vec::new();
+        while !matches!(self.peek(), ")" | "") {
+            args.push(self.call_arg());
+            if self.peek() == "," {
+                self.advance();
+            }
+        }
+        self.eat(")");
+        args
+    }
+
+    fn call_arg(&mut self) -> CExpr {
+        if self.is_type_at(0) && matches!(self.peek_at(1), "," | ")" | "*") {
+            self.advance();
+            self.skip_stars();
+            CExpr::Type
+        } else {
+            self.expr()
+        }
+    }
+
+    fn primary(&mut self) -> CExpr {
+        let token = self.next();
+        if token == "(" {
             let inner = self.expr();
             self.eat(")");
             return inner;
         }
-        if tok.starts_with('"') {
-            let mut text = unescape(&tok);
+        if token.starts_with('"') {
+            let mut text = unescape(&token);
             while self.peek().starts_with('"') {
                 let more = self.next();
                 text.push_str(&unescape(&more));
             }
-            return C::Str(text);
+            return CExpr::Str(text);
         }
-        if let Ok(n) = tok.parse::<i64>() {
-            return C::Int(n);
+        if let Ok(number) = token.parse::<i64>() {
+            return CExpr::Int(number);
         }
-        C::Ident(tok)
+        CExpr::Ident(token)
     }
 }
 
 fn unescape(quoted: &str) -> String {
-    let inner = &quoted[1..quoted.len() - 1];
+    let inner = quoted
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(quoted);
     let mut out = String::new();
     let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
+    while let Some(character) = chars.next() {
+        if character == '\\' {
             match chars.next() {
                 Some('n') => out.push('\n'),
                 Some(other) => out.push(other),
                 None => {}
             }
         } else {
-            out.push(c);
+            out.push(character);
         }
     }
     out
 }
 
-fn parsed(action: usize) -> &'static C {
-    static PARSED: OnceLock<Vec<C>> = OnceLock::new();
+fn parsed(action: usize) -> Option<&'static CExpr> {
+    static PARSED: OnceLock<Vec<CExpr>> = OnceLock::new();
     let all = PARSED.get_or_init(|| {
         ACTIONS
             .iter()
             .map(|text| {
                 let mut parser = CParser {
-                    toks: lex(text),
-                    i: 0,
+                    tokens: lex(text),
+                    index: 0,
                 };
                 let expr = parser.expr();
                 assert!(
-                    parser.i == parser.toks.len(),
+                    parser.index == parser.tokens.len(),
                     "trailing tokens in action {text}"
                 );
                 expr
             })
             .collect()
     });
-    &all[action]
+    all.get(action)
 }
 
-/// Run action `action` for an alternative that started at token `start`.
-pub(super) fn run(
-    p: &mut Parser,
+#[expect(
+    clippy::min_ident_chars,
+    reason = "min_ident_chars counts the anonymous lifetime `'_` that elided_lifetimes_in_paths requires; naming it instead trips single_use_lifetimes"
+)]
+pub fn run(
+    parser: &mut Parser<'_>,
     action: usize,
-    vars: &[(Option<&'static str>, V)],
+    vars: &[(Option<&'static str>, Value)],
     start: usize,
-) -> V {
-    let mut env = Env { vars, start };
-    eval(p, &mut env, parsed(action))
+) -> Value {
+    let mut env = Env {
+        parser,
+        vars,
+        start,
+    };
+    parsed(action).map_or(Value::Null, |expr| env.eval(expr))
 }
 
-struct Env<'v> {
-    vars: &'v [(Option<&'static str>, V)],
+struct Env<'run, 'tokens> {
+    parser: &'run mut Parser<'tokens>,
+    vars: &'run [(Option<&'static str>, Value)],
     start: usize,
 }
 
-fn truthy(v: &V) -> bool {
-    match v {
-        V::Null => false,
-        V::Int(n) => *n != 0,
-        _ => true,
+const fn truthy(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Int(number) => *number != 0,
+        Value::Str(_)
+        | Value::Tok(_)
+        | Value::Node(_)
+        | Value::Seq(_)
+        | Value::Ident(_)
+        | Value::Extra(_) => true,
     }
 }
 
-fn int(v: &V) -> i64 {
-    match v {
-        V::Int(n) => *n,
-        _ => 0,
+const fn int(value: &Value) -> i64 {
+    if let Value::Int(number) = value {
+        *number
+    } else {
+        0
     }
 }
 
-fn seq(v: &V) -> Vec<V> {
-    match v {
-        V::Seq(items) => items.as_ref().clone(),
-        V::Null => Vec::new(),
-        other => vec![other.clone()],
+#[must_use]
+pub fn count(value: usize) -> i64 {
+    i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+#[must_use]
+pub fn seq(value: &Value) -> Vec<Value> {
+    match value {
+        Value::Seq(items) => items.as_ref().clone(),
+        Value::Null => Vec::new(),
+        Value::Int(_)
+        | Value::Str(_)
+        | Value::Tok(_)
+        | Value::Node(_)
+        | Value::Ident(_)
+        | Value::Extra(_) => vec![value.clone()],
     }
 }
 
-fn kind_of(v: &V) -> &str {
-    match v {
-        V::Node(n) => n.kind,
-        _ => "",
+#[must_use]
+pub fn kind_of(value: &Value) -> &str {
+    if let Value::Node(node) = value {
+        node.kind
+    } else {
+        ""
     }
 }
 
-fn arg(v: &V, i: usize) -> V {
-    match v {
-        V::Node(n) => n.args.get(i).cloned().unwrap_or(V::Null),
-        _ => V::Null,
+#[must_use]
+pub fn arg(value: &Value, i: usize) -> Value {
+    if let Value::Node(node) = value {
+        node.args.get(i).cloned().unwrap_or(Value::Null)
+    } else {
+        Value::Null
     }
 }
 
-fn str_of(p: &Parser, v: &V) -> String {
-    match v {
-        V::Str(s) => s.to_string(),
-        V::Ident(s) => (*s).to_string(),
-        V::Int(n) => n.to_string(),
-        V::Tok(i) => String::from_utf8_lossy(p.text(*i)).into_owned(),
-        V::Node(n) if n.kind == "Name" => str_of(p, &n.args[0]),
-        _ => String::new(),
-    }
+fn format_char(code: i64) -> char {
+    u32::try_from(code & 0xFFFF_FFFF)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or('?')
 }
 
-/// `lineno`, `col_offset`, `end_lineno`, `end_col_offset` of a token or node.
-pub(super) fn pos_of(p: &Parser, v: &V) -> Option<Pos> {
-    match v {
-        V::Tok(i) => Some(p.tok_pos(*i)),
-        V::Node(n) => n.pos,
-        _ => None,
-    }
+struct CallArgs {
+    values: Vec<Value>,
 }
 
-fn field(p: &Parser, v: &V, name: &str) -> V {
-    match name {
-        "lineno" | "col_offset" | "end_lineno" | "end_col_offset" => {
-            let Some(pos) = pos_of(p, v) else {
-                return V::Int(0);
-            };
-            V::Int(match name {
-                "lineno" => pos.lineno,
-                "col_offset" => pos.col,
-                "end_lineno" => pos.end_lineno,
-                _ => pos.end_col,
-            })
-        }
-        "level" => match v {
-            V::Tok(i) => V::Int(p.token(*i).level as i64),
-            _ => V::Int(0),
-        },
-        "mark" => V::Int(p.mark as i64),
-        "tokens" => V::Ident("tokens"),
-        "bytes" => V::Str(str_of(p, v).into()),
-        "kind" => V::Str(format!("{}_kind", kind_of(v)).into()),
-        "id" => arg(v, 0),
-        "key" => arg(v, 0),
-        "value" => {
-            if kind_of(v) == "KeyValuePair" {
-                arg(v, 1)
+impl CallArgs {
+    fn at(&self, index: usize) -> Value {
+        self.values.get(index).cloned().unwrap_or(Value::Null)
+    }
+
+    fn from(&self, index: usize) -> &[Value] {
+        self.values.get(index..).unwrap_or_default()
+    }
+
+    fn extra(&self) -> Option<Pos> {
+        self.values.iter().find_map(|value| {
+            if let Value::Extra(pos) = value {
+                Some(*pos)
             } else {
-                arg(v, 0)
+                None
+            }
+        })
+    }
+}
+
+#[must_use]
+#[expect(
+    clippy::min_ident_chars,
+    reason = "min_ident_chars counts the anonymous lifetime `'_` that elided_lifetimes_in_paths requires; naming it instead trips single_use_lifetimes"
+)]
+pub fn pos_of(parser: &Parser<'_>, value: &Value) -> Option<Pos> {
+    match value {
+        Value::Tok(index) => Some(parser.tok_pos(*index)),
+        Value::Node(node) => node.pos,
+        Value::Null
+        | Value::Int(_)
+        | Value::Str(_)
+        | Value::Seq(_)
+        | Value::Ident(_)
+        | Value::Extra(_) => None,
+    }
+}
+
+#[expect(
+    clippy::min_ident_chars,
+    reason = "min_ident_chars counts the anonymous lifetime `'_` that elided_lifetimes_in_paths requires; naming it instead trips single_use_lifetimes"
+)]
+impl Env<'_, '_> {
+    fn action_str(&self, value: &Value) -> String {
+        match value {
+            Value::Str(text) => text.to_string(),
+            Value::Ident(name) => (*name).to_owned(),
+            Value::Int(number) => number.to_string(),
+            Value::Tok(index) => String::from_utf8_lossy(self.parser.text(*index)).into_owned(),
+            Value::Node(node) if node.kind == "Name" => node
+                .args
+                .first()
+                .map_or_else(String::new, |name| self.action_str(name)),
+            Value::Node(_) | Value::Null | Value::Seq(_) | Value::Extra(_) => String::new(),
+        }
+    }
+
+    fn action_field(&self, value: &Value, name: &str) -> Value {
+        match name {
+            "lineno" | "col_offset" | "end_lineno" | "end_col_offset" => {
+                let Some(pos) = pos_of(self.parser, value) else {
+                    return Value::Int(0);
+                };
+                Value::Int(match name {
+                    "lineno" => pos.lineno,
+                    "col_offset" => pos.col,
+                    "end_lineno" => pos.end_lineno,
+                    _ => pos.end_col,
+                })
+            }
+            "level" => {
+                if let Value::Tok(index) = value {
+                    Value::Int(count(self.parser.token(*index).level))
+                } else {
+                    Value::Int(0)
+                }
+            }
+            "mark" => Value::Int(count(self.parser.mark)),
+            "tokens" => Value::Ident("tokens"),
+            "bytes" => Value::Str(self.action_str(value).into()),
+            "kind" => Value::Str(format!("{}_kind", kind_of(value)).into()),
+            "id" | "key" => arg(value, 0),
+            "value" => {
+                if kind_of(value) == "KeyValuePair" {
+                    arg(value, 1)
+                } else {
+                    arg(value, 0)
+                }
+            }
+            "args" => arg(value, 1),
+            "keywords" => arg(value, 2),
+            "arena" => Value::Null,
+            _ => value.clone(),
+        }
+    }
+
+    fn format_msg(&self, template: &str, values: &[Value]) -> String {
+        let mut out = String::new();
+        let mut args = values.iter();
+        let mut chars = template.chars();
+        while let Some(character) = chars.next() {
+            if character != '%' {
+                out.push(character);
+                continue;
+            }
+            match chars.next() {
+                Some('%') => out.push('%'),
+                Some('R') => {
+                    let text = args
+                        .next()
+                        .map(|value| self.action_str(value))
+                        .unwrap_or_default();
+                    write!(out, "'{text}'").unwrap_or_default();
+                }
+                Some('c') => out.push(format_char(args.next().map_or(0, int))),
+                Some(_) => out.push_str(
+                    &args
+                        .next()
+                        .map(|value| self.action_str(value))
+                        .unwrap_or_default(),
+                ),
+                None => {}
             }
         }
-        "args" => arg(v, 1),
-        "keywords" => arg(v, 2),
-        "arena" => V::Null,
-        // `->v`, `.Name`, `.Call`: views of the same node.
-        _ => v.clone(),
+        out
     }
-}
 
-fn format_msg(p: &Parser, fmt: &str, args: &[V]) -> String {
-    let mut out = String::new();
-    let mut args = args.iter();
-    let mut chars = fmt.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
+    fn raise_known(&mut self, at: &Value, msg: String) -> Value {
+        match pos_of(self.parser, at) {
+            Some(pos) => self.parser.raise_at(pos.lineno, pos.col.strict_add(1), msg),
+            None => self.parser.raise_error(false, msg),
         }
-        match chars.next() {
-            Some('%') => out.push('%'),
-            Some('R') => out.push_str(&format!(
-                "'{}'",
-                args.next().map(|a| str_of(p, a)).unwrap_or_default()
-            )),
-            Some('c') => {
-                let v = args.next().map(int).unwrap_or(0);
-                out.push(char::from_u32(v as u32).unwrap_or('?'));
+        Value::Null
+    }
+
+    fn eval(&mut self, expr: &'static CExpr) -> Value {
+        match expr {
+            CExpr::Int(number) => Value::Int(*number),
+            CExpr::Str(text) => Value::Str(text.as_str().into()),
+            CExpr::Type => Value::Null,
+            CExpr::Ident(name) => match name.as_str() {
+                "NULL" => Value::Null,
+                "EXTRA" => Value::Extra(self.parser.extra(self.start)),
+                "p" => Value::Ident("p"),
+                _ => self
+                    .vars
+                    .iter()
+                    .find(|(var, _)| *var == Some(name.as_str()))
+                    .map_or_else(|| Value::Ident(name.as_str()), |(_, value)| value.clone()),
+            },
+            CExpr::Field(base, name) => {
+                let base_value = self.eval(base);
+                self.action_field(&base_value, name)
             }
-            Some(_) => out.push_str(&args.next().map(|a| str_of(p, a)).unwrap_or_default()),
-            None => {}
+            CExpr::Index(base, index) => {
+                let _base: Value = self.eval(base);
+                let index_value = int(&self.eval(index));
+                Value::Tok(usize::try_from(index_value.max(0)).unwrap_or(usize::MAX))
+            }
+            CExpr::Not(inner) => Value::Int(i64::from(!truthy(&self.eval(inner)))),
+            CExpr::Neg(inner) => Value::Int(int(&self.eval(inner)).strict_neg()),
+            CExpr::Bin(operator, left, right) => {
+                let left_value = self.eval(left);
+                let right_value = self.eval(right);
+                Value::Int(self.binary_op(operator, &left_value, &right_value))
+            }
+            CExpr::Cond(cond, then, otherwise) => {
+                if truthy(&self.eval(cond)) {
+                    self.eval(then)
+                } else {
+                    self.eval(otherwise)
+                }
+            }
+            CExpr::Call(name, args) => self.call(name, args),
         }
     }
-    out
-}
 
-/// `RAISE_ERROR_KNOWN_LOCATION` at the start of `at`.
-fn raise_known(p: &mut Parser, at: &V, msg: String) -> V {
-    match pos_of(p, at) {
-        Some(pos) => p.raise_at(pos.lineno, pos.col + 1, msg),
-        None => p.raise_error(false, msg),
+    fn binary_op(&self, operator: &str, left: &Value, right: &Value) -> i64 {
+        match operator {
+            "+" => int(left).strict_add(int(right)),
+            "-" => int(left).strict_sub(int(right)),
+            "==" | "!=" => {
+                let equal = match (left, right) {
+                    (Value::Int(left_number), Value::Int(right_number)) => {
+                        left_number == right_number
+                    }
+                    (Value::Null, Value::Null) => true,
+                    (Value::Str(_) | Value::Ident(_), Value::Str(_) | Value::Ident(_)) => {
+                        self.action_str(left) == self.action_str(right)
+                    }
+                    _ => false,
+                };
+                i64::from(equal == (operator == "=="))
+            }
+            "&&" => i64::from(truthy(left) && truthy(right)),
+            "||" => i64::from(truthy(left) || truthy(right)),
+            "<" => i64::from(int(left) < int(right)),
+            ">" => i64::from(int(left) > int(right)),
+            "<=" => i64::from(int(left) <= int(right)),
+            _ => i64::from(int(left) >= int(right)),
+        }
     }
-    V::Null
+
+    fn call(&mut self, name: &'static str, args: &'static [CExpr]) -> Value {
+        let call = CallArgs {
+            values: args.iter().map(|arg_expr| self.eval(arg_expr)).collect(),
+        };
+        if let Some(value) = self.raising_helper(name, &call) {
+            return value;
+        }
+        if let Some(value) = self.checking_helper(name, &call) {
+            return value;
+        }
+        if let Some(value) = self.node_helper(name, &call) {
+            return value;
+        }
+        if let Some(value) = sequence_helper(name, &call) {
+            return value;
+        }
+        generic_node(name, call)
+    }
+
+    fn raising_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
+        match name {
+            "RAISE_SYNTAX_ERROR"
+            | "RAISE_INDENTATION_ERROR"
+            | "RAISE_SYNTAX_ERROR_ON_NEXT_TOKEN" => {
+                let msg = self.format_msg(&self.action_str(&call.at(0)), call.from(1));
+                self.parser
+                    .raise_error(name == "RAISE_SYNTAX_ERROR_ON_NEXT_TOKEN", msg);
+                Some(Value::Null)
+            }
+            "RAISE_SYNTAX_ERROR_KNOWN_LOCATION" | "RAISE_SYNTAX_ERROR_STARTING_FROM" => {
+                let msg = self.format_msg(&self.action_str(&call.at(1)), call.from(2));
+                Some(self.raise_known(&call.at(0), msg))
+            }
+            "RAISE_SYNTAX_ERROR_KNOWN_RANGE" => {
+                let msg = self.format_msg(&self.action_str(&call.at(2)), call.from(3));
+                Some(self.raise_known(&call.at(0), msg))
+            }
+            "RAISE_ERROR_KNOWN_LOCATION" => {
+                let msg = self.format_msg(&self.action_str(&call.at(6)), call.from(7));
+                self.parser
+                    .raise_at(int(&call.at(2)), int(&call.at(3)).strict_add(1), msg);
+                Some(Value::Null)
+            }
+            "RAISE_SYNTAX_ERROR_INVALID_TARGET" => Some(self.raise_invalid_target(call)),
+            "_PyPegen_arguments_parsing_error" => {
+                let unpacking = seq(&arg(&call.at(1), 2))
+                    .iter()
+                    .any(|keyword| arg(keyword, 0).is_null());
+                let msg = if unpacking {
+                    "positional argument follows keyword argument unpacking"
+                } else {
+                    "positional argument follows keyword argument"
+                };
+                self.parser.raise_error(false, msg.into());
+                Some(Value::Null)
+            }
+            "_PyPegen_nonparen_genexp_in_call" => {
+                let call_args = seq(&arg(&call.at(1), 1));
+                if call_args.len() <= 1 {
+                    return Some(Value::Null);
+                }
+                let last = call_args.last().cloned().unwrap_or(Value::Null);
+                Some(self.raise_known(&last, "Generator expression must be parenthesized".into()))
+            }
+            _ => None,
+        }
+    }
+
+    fn raise_invalid_target(&mut self, call: &CallArgs) -> Value {
+        let targets = self.action_str(&call.at(0));
+        let Some(target) = invalid_target(&call.at(1), &targets) else {
+            return Value::Null;
+        };
+        let verb = if targets == "DEL_TARGETS" {
+            "delete"
+        } else {
+            "assign to"
+        };
+        let msg = format!("cannot {verb} {}", expr_name(&target));
+        self.raise_known(&target, msg)
+    }
+
+    fn checking_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
+        match name {
+            "CHECK"
+            | "CHECK_NULL_ALLOWED"
+            | "_PyPegen_set_expr_context"
+            | "_PyPegen_add_type_comment_to_arg" => Some(call.at(1)),
+            "CHECK_VERSION" => Some(call.at(3)),
+            "PyErr_Occurred" => Some(Value::Int(i64::from(self.parser.error.is_some()))),
+            "PyBytes_AS_STRING" | "U" => Some(call.at(0)),
+            "_PyPegen_check_legacy_stmt" => {
+                let legacy = kind_of(&call.at(1)) == "Name"
+                    && matches!(self.action_str(&call.at(1)).as_str(), "print" | "exec");
+                Some(Value::Int(i64::from(legacy)))
+            }
+            "_PyPegen_check_barry_as_flufl" => Some(self.check_barry_as_flufl(call)),
+            "_PyPegen_checked_future_import" => {
+                let module = self.action_str(&call.at(1));
+                if int(&call.at(3)) == 0
+                    && module == "__future__"
+                    && seq(&call.at(2))
+                        .iter()
+                        .any(|alias| self.action_str(&arg(alias, 0)) == "barry_as_FLUFL")
+                {
+                    self.parser.barry = true;
+                }
+                Some(Value::node("ImportFrom", vec![], call.extra()))
+            }
+            "_PyPegen_ensure_real" | "_PyPegen_ensure_imaginary" => {
+                Some(self.ensure_complex_part(name == "_PyPegen_ensure_real", call.at(1)))
+            }
+            "_PyPegen_check_fstring_conversion" => Some(self.check_fstring_conversion(call)),
+            _ => None,
+        }
+    }
+
+    fn check_barry_as_flufl(&mut self, call: &CallArgs) -> Value {
+        let Value::Tok(index) = call.at(1) else {
+            return Value::Int(0);
+        };
+        let text = self.parser.text(index).to_vec();
+        if self.parser.barry && text != b"<>" {
+            self.parser
+                .raise_error(false, "with Barry as BDFL, use '<>' instead of '!='".into());
+            return Value::Int(-1);
+        }
+        if !self.parser.barry {
+            return Value::Int(i64::from(text != b"!="));
+        }
+        Value::Int(0)
+    }
+
+    fn ensure_complex_part(&mut self, real: bool, expr: Value) -> Value {
+        let complex =
+            kind_of(&expr) == "Constant" && matches!(arg(&expr, 0), Value::Ident("complex"));
+        if kind_of(&expr) != "Constant" || complex == real {
+            let msg = if real {
+                "real number required in complex literal"
+            } else {
+                "imaginary number required in complex literal"
+            };
+            return self.raise_known(&expr, msg.into());
+        }
+        expr
+    }
+
+    fn check_fstring_conversion(&mut self, call: &CallArgs) -> Value {
+        let (token, conv) = (call.at(1), call.at(2));
+        let (Some(token_pos), Some(conv_pos)) =
+            (pos_of(self.parser, &token), pos_of(self.parser, &conv))
+        else {
+            return Value::node("Result", vec![conv], None);
+        };
+        if (token_pos.lineno, token_pos.end_col) != (conv_pos.lineno, conv_pos.col) {
+            return self.raise_known(
+                &token,
+                "f-string: conversion type must come right after the exclamanation mark".into(),
+            );
+        }
+        Value::node("Result", vec![conv], None)
+    }
+
+    fn node_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
+        let value = match name {
+            "_PyPegen_get_expr_name" => Value::Str(expr_name(&call.at(0)).into()),
+            "_PyPegen_dummy_name" => Value::node("Name", vec![Value::Str("dummy".into())], None),
+            "_PyPegen_join_names_with_dot" => self.join_names_with_dot(call),
+            "_PyPegen_constant_from_string" => self.parser.constant_from_string(&call.at(1)),
+            "_PyPegen_concatenate_strings" => self.parser.concatenate(&call.at(1), call.extra()),
+            "_PyPegen_joined_str" => self
+                .parser
+                .joined_str(&call.at(1), &call.at(2), &call.at(3)),
+            "_PyPegen_decoded_constant_from_token" => self.parser.decoded_constant(&call.at(1)),
+            "_PyPegen_constant_from_token" => {
+                let pos = pos_of(self.parser, &call.at(1));
+                Value::node(
+                    "Constant",
+                    vec![Value::Ident("fstring_part"), call.at(1)],
+                    pos,
+                )
+            }
+            "_PyPegen_formatted_value" => self.parser.formatted_value(&call.values, call.extra()),
+            "_PyPegen_setup_full_format_spec" => {
+                if call.at(2).is_null() {
+                    return Some(Value::Null);
+                }
+                let joined = Value::node("JoinedStr", vec![call.at(2)], call.extra());
+                Value::node("Result", vec![joined], None)
+            }
+            "_PyPegen_interactive_exit" => Value::Null,
+            _ => return None,
+        };
+        Some(value)
+    }
+
+    fn join_names_with_dot(&self, call: &CallArgs) -> Value {
+        let (first_name, last_name) = (call.at(1), call.at(2));
+        let joined = format!(
+            "{}.{}",
+            self.action_str(&first_name),
+            self.action_str(&last_name)
+        );
+        let pos = match (
+            pos_of(self.parser, &first_name),
+            pos_of(self.parser, &last_name),
+        ) {
+            (Some(first), Some(last)) => Some(Pos {
+                end_lineno: last.end_lineno,
+                end_col: last.end_col,
+                ..first
+            }),
+            _ => None,
+        };
+        Value::node("Name", vec![Value::Str(joined.into())], pos)
+    }
 }
 
-fn expr_name(v: &V) -> &'static str {
-    match kind_of(v) {
+fn sequence_helper(name: &str, call: &CallArgs) -> Option<Value> {
+    let value = match name {
+        "_PyPegen_get_last_comprehension_item" => last_comprehension_item(&call.at(0)),
+        "PyPegen_last_item" => seq(&call.at(0)).last().cloned().unwrap_or(Value::Null),
+        "PyPegen_first_item" => seq(&call.at(0)).first().cloned().unwrap_or(Value::Null),
+        "asdl_seq_LEN" => Value::Int(count(seq(&call.at(0)).len())),
+        "asdl_seq_GET" => usize::try_from(int(&call.at(1)))
+            .ok()
+            .and_then(|index| seq(&call.at(0)).get(index).cloned())
+            .unwrap_or(Value::Null),
+        _ => return building_helper(name, call),
+    };
+    Some(value)
+}
+
+fn building_helper(name: &str, call: &CallArgs) -> Option<Value> {
+    let value = match name {
+        "_PyPegen_singleton_seq" => Value::Seq(vec![call.at(1)].into()),
+        "_PyPegen_seq_insert_in_front" => {
+            let mut items = vec![call.at(1)];
+            items.extend(seq(&call.at(2)));
+            Value::Seq(items.into())
+        }
+        "_PyPegen_seq_append_to_end" => {
+            let mut items = seq(&call.at(1));
+            items.push(call.at(2));
+            Value::Seq(items.into())
+        }
+        "_PyPegen_seq_flatten" => sequence(seq(&call.at(1)).iter().flat_map(seq).collect()),
+        "_PyPegen_join_sequences" => {
+            let mut items = seq(&call.at(1));
+            items.extend(seq(&call.at(2)));
+            Value::Seq(items.into())
+        }
+        "_PyPegen_cmpop_expr_pair" => pair_node("CmpopExprPair", call),
+        "_PyPegen_get_cmpops" => {
+            sequence(seq(&call.at(1)).iter().map(|pair| arg(pair, 0)).collect())
+        }
+        "_PyPegen_get_exprs" => {
+            sequence(seq(&call.at(1)).iter().map(|pair| arg(pair, 1)).collect())
+        }
+        "_PyPegen_keyword_or_starred" => pair_node("KeywordOrStarred", call),
+        "_PyPegen_key_value_pair" => pair_node("KeyValuePair", call),
+        "_PyPegen_seq_extract_starred_exprs" => keyword_or_starred(&call.at(1), false),
+        "_PyPegen_seq_delete_starred_exprs" => keyword_or_starred(&call.at(1), true),
+        "_PyPegen_collect_call_seqs" => {
+            let mut call_args = seq(&call.at(1));
+            call_args.extend(seq(&keyword_or_starred(&call.at(2), false)));
+            let keywords = keyword_or_starred(&call.at(2), true);
+            Value::node(
+                "Call",
+                vec![Value::Null, Value::Seq(call_args.into()), keywords],
+                call.extra(),
+            )
+        }
+        _ => return None,
+    };
+    Some(value)
+}
+
+fn sequence(items: Vec<Value>) -> Value {
+    Value::Seq(items.into())
+}
+
+fn pair_node(kind: &'static str, call: &CallArgs) -> Value {
+    Value::node(kind, vec![call.at(1), call.at(2)], None)
+}
+
+fn generic_node(name: &'static str, call: CallArgs) -> Value {
+    let kind = name.strip_prefix("_PyAST_").unwrap_or(name);
+    let pos = call.extra();
+    let args = call
+        .values
+        .into_iter()
+        .filter(|value| !matches!(value, Value::Extra(_)))
+        .collect();
+    Value::node(kind, args, pos)
+}
+
+fn expr_name(value: &Value) -> &'static str {
+    match kind_of(value) {
         "Attribute" => "attribute",
         "Subscript" => "subscript",
         "Starred" => "starred",
@@ -442,7 +909,6 @@ fn expr_name(v: &V) -> &'static str {
         "Tuple" => "tuple",
         "Lambda" => "lambda",
         "Call" => "function call",
-        "BoolOp" | "BinOp" | "UnaryOp" => "expression",
         "GeneratorExp" => "generator expression",
         "Yield" | "YieldFrom" => "yield expression",
         "Await" => "await expression",
@@ -452,13 +918,13 @@ fn expr_name(v: &V) -> &'static str {
         "Dict" => "dict literal",
         "Set" => "set display",
         "JoinedStr" | "FormattedValue" => "f-string expression",
-        "Constant" => match &arg(v, 0) {
-            V::Ident(id) if *id == "Py_None" => "None",
-            V::Ident(id) if *id == "Py_False" => "False",
-            V::Ident(id) if *id == "Py_True" => "True",
-            V::Ident(id) if *id == "Py_Ellipsis" => "ellipsis",
-            _ => "literal",
-        },
+        "Constant" => {
+            if let Value::Ident(name) = arg(value, 0) {
+                constant_name(name)
+            } else {
+                "literal"
+            }
+        }
         "Compare" => "comparison",
         "IfExp" => "conditional expression",
         "NamedExpr" => "named expression",
@@ -466,54 +932,64 @@ fn expr_name(v: &V) -> &'static str {
     }
 }
 
-fn invalid_target(v: &V, targets: &str) -> Option<V> {
-    match kind_of(v) {
-        "List" | "Tuple" => seq(&arg(v, 0))
+fn constant_name(name: &str) -> &'static str {
+    match name {
+        "Py_None" => "None",
+        "Py_False" => "False",
+        "Py_True" => "True",
+        "Py_Ellipsis" => "ellipsis",
+        _ => "literal",
+    }
+}
+
+fn invalid_target(value: &Value, targets: &str) -> Option<Value> {
+    match kind_of(value) {
+        "List" | "Tuple" => seq(&arg(value, 0))
             .iter()
-            .find_map(|e| invalid_target(e, targets)),
+            .find_map(|element| invalid_target(element, targets)),
         "Starred" => {
             if targets == "DEL_TARGETS" {
-                Some(v.clone())
+                Some(value.clone())
             } else {
-                invalid_target(&arg(v, 0), targets)
+                invalid_target(&arg(value, 0), targets)
             }
         }
         "Compare" => {
             if targets == "FOR_TARGETS" {
-                let ops = seq(&arg(v, 1));
-                if matches!(ops.first(), Some(V::Ident("In"))) {
-                    return invalid_target(&arg(v, 0), targets);
+                let ops = seq(&arg(value, 1));
+                if matches!(ops.first(), Some(Value::Ident("In"))) {
+                    return invalid_target(&arg(value, 0), targets);
                 }
                 return None;
             }
-            Some(v.clone())
+            Some(value.clone())
         }
         "Name" | "Subscript" | "Attribute" => None,
-        _ if v.is_null() => None,
-        _ => Some(v.clone()),
+        _ if value.is_null() => None,
+        _ => Some(value.clone()),
     }
 }
 
-fn last_comprehension_item(comprehension: &V) -> V {
+fn last_comprehension_item(comprehension: &Value) -> Value {
     let ifs = seq(&arg(comprehension, 2));
     ifs.last().cloned().unwrap_or_else(|| arg(comprehension, 1))
 }
 
-fn keyword_or_starred(items: &V, keywords: bool) -> V {
-    let picked: Vec<V> = seq(items)
+fn keyword_or_starred(items: &Value, keywords: bool) -> Value {
+    let picked: Vec<Value> = seq(items)
         .iter()
         .filter(|item| (int(&arg(item, 1)) != 0) == keywords)
         .map(|item| arg(item, 0))
         .collect();
     if picked.is_empty() {
-        V::Null
+        Value::Null
     } else {
-        V::Seq(Rc::new(picked))
+        Value::Seq(picked.into())
     }
 }
 
-/// Decimal integer literals longer than `sys.get_int_max_str_digits()` (4300).
-pub(super) fn too_many_digits(text: &str) -> Option<usize> {
+#[must_use]
+pub fn too_many_digits(text: &str) -> Option<usize> {
     let lower = text.to_ascii_lowercase();
     if lower.starts_with("0x") || lower.starts_with("0o") || lower.starts_with("0b") {
         return None;
@@ -523,290 +999,4 @@ pub(super) fn too_many_digits(text: &str) -> Option<usize> {
     }
     let digits = lower.chars().filter(char::is_ascii_digit).count();
     (digits > 4300).then_some(digits)
-}
-
-fn eval(p: &mut Parser, env: &mut Env, c: &'static C) -> V {
-    match c {
-        C::Int(n) => V::Int(*n),
-        C::Str(s) => V::Str(s.as_str().into()),
-        C::Type => V::Null,
-        C::Ident(name) => match name.as_str() {
-            "NULL" => V::Null,
-            "EXTRA" => V::Extra(p.extra(env.start)),
-            "p" => V::Ident("p"),
-            _ => env
-                .vars
-                .iter()
-                .find(|(var, _)| *var == Some(name.as_str()))
-                .map(|(_, v)| v.clone())
-                .unwrap_or_else(|| V::Ident(name.as_str())),
-        },
-        C::Field(base, name) => {
-            let base = eval(p, env, base);
-            field(p, &base, name)
-        }
-        C::Index(base, index) => {
-            let _ = eval(p, env, base);
-            let index = int(&eval(p, env, index));
-            V::Tok(index.max(0) as usize)
-        }
-        C::Not(inner) => V::Int(i64::from(!truthy(&eval(p, env, inner)))),
-        C::Neg(inner) => V::Int(-int(&eval(p, env, inner))),
-        C::Bin(op, left, right) => {
-            let l = eval(p, env, left);
-            let r = eval(p, env, right);
-            let value = match *op {
-                "+" => int(&l) + int(&r),
-                "-" => int(&l) - int(&r),
-                "==" | "!=" => {
-                    let equal = match (&l, &r) {
-                        (V::Int(a), V::Int(b)) => a == b,
-                        (V::Null, V::Null) => true,
-                        (V::Str(_) | V::Ident(_), V::Str(_) | V::Ident(_)) => {
-                            str_of(p, &l) == str_of(p, &r)
-                        }
-                        _ => false,
-                    };
-                    i64::from(equal == (*op == "=="))
-                }
-                "&&" => i64::from(truthy(&l) && truthy(&r)),
-                "||" => i64::from(truthy(&l) || truthy(&r)),
-                "<" => i64::from(int(&l) < int(&r)),
-                ">" => i64::from(int(&l) > int(&r)),
-                "<=" => i64::from(int(&l) <= int(&r)),
-                _ => i64::from(int(&l) >= int(&r)),
-            };
-            V::Int(value)
-        }
-        C::Cond(cond, then, otherwise) => {
-            if truthy(&eval(p, env, cond)) {
-                eval(p, env, then)
-            } else {
-                eval(p, env, otherwise)
-            }
-        }
-        C::Call(name, args) => call(p, env, name, args),
-    }
-}
-
-fn call(p: &mut Parser, env: &mut Env, name: &'static str, args: &'static [C]) -> V {
-    // Only the taken branch of a conditional is evaluated, so arguments are evaluated
-    // eagerly here: none of the helpers below has side effects in its arguments.
-    let values: Vec<V> = args.iter().map(|a| eval(p, env, a)).collect();
-    let a = |i: usize| values.get(i).cloned().unwrap_or(V::Null);
-    match name {
-        "CHECK" | "CHECK_NULL_ALLOWED" => a(1),
-        "CHECK_VERSION" => a(3),
-        "PyErr_Occurred" => V::Int(i64::from(p.error.is_some())),
-        "PyBytes_AS_STRING" | "U" => a(0),
-        "RAISE_SYNTAX_ERROR" | "RAISE_INDENTATION_ERROR" | "RAISE_SYNTAX_ERROR_ON_NEXT_TOKEN" => {
-            let msg = format_msg(p, &str_of(p, &a(0)), &values[1..]);
-            p.raise_error(name == "RAISE_SYNTAX_ERROR_ON_NEXT_TOKEN", msg);
-            V::Null
-        }
-        "RAISE_SYNTAX_ERROR_KNOWN_LOCATION" | "RAISE_SYNTAX_ERROR_STARTING_FROM" => {
-            let msg = format_msg(p, &str_of(p, &a(1)), &values[2..]);
-            raise_known(p, &a(0), msg)
-        }
-        "RAISE_SYNTAX_ERROR_KNOWN_RANGE" => {
-            let msg = format_msg(p, &str_of(p, &a(2)), &values[3..]);
-            raise_known(p, &a(0), msg)
-        }
-        "RAISE_ERROR_KNOWN_LOCATION" => {
-            let msg = format_msg(p, &str_of(p, &a(6)), &values[7..]);
-            p.raise_at(int(&a(2)), int(&a(3)) + 1, msg);
-            V::Null
-        }
-        "RAISE_SYNTAX_ERROR_INVALID_TARGET" => {
-            let targets = str_of(p, &a(0));
-            match invalid_target(&a(1), &targets) {
-                Some(target) => {
-                    let verb = if targets == "DEL_TARGETS" {
-                        "delete"
-                    } else {
-                        "assign to"
-                    };
-                    let msg = format!("cannot {verb} {}", expr_name(&target));
-                    raise_known(p, &target, msg)
-                }
-                None => V::Null,
-            }
-        }
-        "_PyPegen_get_expr_name" => V::Str(expr_name(&a(0)).into()),
-        "_PyPegen_check_legacy_stmt" => {
-            let legacy =
-                kind_of(&a(1)) == "Name" && matches!(str_of(p, &a(1)).as_str(), "print" | "exec");
-            V::Int(i64::from(legacy))
-        }
-        "_PyPegen_arguments_parsing_error" => {
-            let unpacking = seq(&arg(&a(1), 2)).iter().any(|k| arg(k, 0).is_null());
-            let msg = if unpacking {
-                "positional argument follows keyword argument unpacking"
-            } else {
-                "positional argument follows keyword argument"
-            };
-            p.raise_error(false, msg.into());
-            V::Null
-        }
-        "_PyPegen_nonparen_genexp_in_call" => {
-            let call_args = seq(&arg(&a(1), 1));
-            if call_args.len() <= 1 {
-                return V::Null;
-            }
-            let last = call_args.last().cloned().unwrap_or(V::Null);
-            raise_known(
-                p,
-                &last,
-                "Generator expression must be parenthesized".into(),
-            )
-        }
-        "_PyPegen_get_last_comprehension_item" => last_comprehension_item(&a(0)),
-        "PyPegen_last_item" => seq(&a(0)).last().cloned().unwrap_or(V::Null),
-        "PyPegen_first_item" => seq(&a(0)).first().cloned().unwrap_or(V::Null),
-        "asdl_seq_LEN" => V::Int(seq(&a(0)).len() as i64),
-        "asdl_seq_GET" => seq(&a(0))
-            .get(int(&a(1)) as usize)
-            .cloned()
-            .unwrap_or(V::Null),
-        "_PyPegen_check_barry_as_flufl" => {
-            let index = match a(1) {
-                V::Tok(i) => i,
-                _ => return V::Int(0),
-            };
-            let text = p.text(index).to_vec();
-            if p.barry && text != b"<>" {
-                p.raise_error(false, "with Barry as BDFL, use '<>' instead of '!='".into());
-                return V::Int(-1);
-            }
-            if !p.barry {
-                return V::Int(i64::from(text != b"!="));
-            }
-            V::Int(0)
-        }
-        "_PyPegen_checked_future_import" => {
-            let module = str_of(p, &a(1));
-            if int(&a(3)) == 0
-                && module == "__future__"
-                && seq(&a(2))
-                    .iter()
-                    .any(|alias| str_of(p, &arg(alias, 0)) == "barry_as_FLUFL")
-            {
-                p.barry = true;
-            }
-            V::node("ImportFrom", vec![], extra_of(&values))
-        }
-        "_PyPegen_ensure_real" | "_PyPegen_ensure_imaginary" => {
-            let e = a(1);
-            let complex = kind_of(&e) == "Constant" && matches!(arg(&e, 0), V::Ident("complex"));
-            let real = name == "_PyPegen_ensure_real";
-            if kind_of(&e) != "Constant" || complex == real {
-                let msg = if real {
-                    "real number required in complex literal"
-                } else {
-                    "imaginary number required in complex literal"
-                };
-                return raise_known(p, &e, msg.into());
-            }
-            e
-        }
-        "_PyPegen_singleton_seq" => V::Seq(Rc::new(vec![a(1)])),
-        "_PyPegen_seq_insert_in_front" => {
-            let mut items = vec![a(1)];
-            items.extend(seq(&a(2)));
-            V::Seq(Rc::new(items))
-        }
-        "_PyPegen_seq_append_to_end" => {
-            let mut items = seq(&a(1));
-            items.push(a(2));
-            V::Seq(Rc::new(items))
-        }
-        "_PyPegen_seq_flatten" => V::Seq(Rc::new(seq(&a(1)).iter().flat_map(seq).collect())),
-        "_PyPegen_join_sequences" => {
-            let mut items = seq(&a(1));
-            items.extend(seq(&a(2)));
-            V::Seq(Rc::new(items))
-        }
-        "_PyPegen_cmpop_expr_pair" => V::node("CmpopExprPair", vec![a(1), a(2)], None),
-        "_PyPegen_get_cmpops" => V::Seq(Rc::new(
-            seq(&a(1)).iter().map(|pair| arg(pair, 0)).collect(),
-        )),
-        "_PyPegen_get_exprs" => V::Seq(Rc::new(
-            seq(&a(1)).iter().map(|pair| arg(pair, 1)).collect(),
-        )),
-        "_PyPegen_keyword_or_starred" => V::node("KeywordOrStarred", vec![a(1), a(2)], None),
-        "_PyPegen_key_value_pair" => V::node("KeyValuePair", vec![a(1), a(2)], None),
-        "_PyPegen_seq_extract_starred_exprs" => keyword_or_starred(&a(1), false),
-        "_PyPegen_seq_delete_starred_exprs" => keyword_or_starred(&a(1), true),
-        "_PyPegen_collect_call_seqs" => {
-            let mut call_args = seq(&a(1));
-            call_args.extend(seq(&keyword_or_starred(&a(2), false)));
-            let keywords = keyword_or_starred(&a(2), true);
-            V::node(
-                "Call",
-                vec![V::Null, V::Seq(Rc::new(call_args)), keywords],
-                extra_of(&values),
-            )
-        }
-        "_PyPegen_set_expr_context" | "_PyPegen_add_type_comment_to_arg" => a(1),
-        "_PyPegen_dummy_name" => V::node("Name", vec![V::Str("dummy".into())], None),
-        "_PyPegen_join_names_with_dot" => {
-            let joined = format!("{}.{}", str_of(p, &a(1)), str_of(p, &a(2)));
-            let pos = match (pos_of(p, &a(1)), pos_of(p, &a(2))) {
-                (Some(first), Some(last)) => Some(Pos {
-                    end_lineno: last.end_lineno,
-                    end_col: last.end_col,
-                    ..first
-                }),
-                _ => None,
-            };
-            V::node("Name", vec![V::Str(joined.into())], pos)
-        }
-        "_PyPegen_constant_from_string" => strings::constant_from_string(p, &a(1)),
-        "_PyPegen_concatenate_strings" => strings::concatenate(p, &a(1), extra_of(&values)),
-        "_PyPegen_joined_str" => strings::joined_str(p, &a(1), &a(2), &a(3)),
-        "_PyPegen_decoded_constant_from_token" => strings::decoded_constant(p, &a(1)),
-        "_PyPegen_constant_from_token" => {
-            let pos = pos_of(p, &a(1));
-            V::node("Constant", vec![V::Ident("fstring_part"), a(1)], pos)
-        }
-        "_PyPegen_formatted_value" => strings::formatted_value(p, &values, extra_of(&values)),
-        "_PyPegen_check_fstring_conversion" => {
-            let (token, conv) = (a(1), a(2));
-            let (Some(t), Some(c)) = (pos_of(p, &token), pos_of(p, &conv)) else {
-                return V::node("Result", vec![conv], None);
-            };
-            if t.lineno != c.lineno || t.end_col != c.col {
-                return raise_known(
-                    p,
-                    &token,
-                    "f-string: conversion type must come right after the exclamanation mark".into(),
-                );
-            }
-            V::node("Result", vec![conv], None)
-        }
-        "_PyPegen_setup_full_format_spec" => {
-            if a(2).is_null() {
-                return V::Null;
-            }
-            let joined = V::node("JoinedStr", vec![a(2)], extra_of(&values));
-            V::node("Result", vec![joined], None)
-        }
-        "_PyPegen_interactive_exit" => V::Null,
-        _ => {
-            let kind = name.strip_prefix("_PyAST_").unwrap_or(name);
-            let pos = extra_of(&values);
-            let args = values
-                .into_iter()
-                .filter(|v| !matches!(v, V::Extra(_)))
-                .collect();
-            V::node(kind, args, pos)
-        }
-    }
-}
-
-fn extra_of(values: &[V]) -> Option<Pos> {
-    values.iter().find_map(|v| match v {
-        V::Extra(pos) => Some(*pos),
-        _ => None,
-    })
 }

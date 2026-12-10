@@ -1,64 +1,57 @@
-//! OWNER: agent B. Port of `noprim_core.checker`.
-//!
-//! Walks module and class bodies (never into `if`/`try`/`with` blocks, exactly as the
-//! Python does) collecting annotation sites, then asks every enabled rule, in registry
-//! order, whether it fires at each site.
-use std::collections::HashSet;
-use std::sync::OnceLock;
+use core::iter;
+use std::collections::BTreeSet;
 
-use regex::Regex;
 use ruff_python_ast::{Decorator, Expr, Stmt, StmtClassDef, StmtFunctionDef};
-use ruff_text_size::Ranged;
+use ruff_text_size::Ranged as _;
 
 use crate::annotations::{head_name, names_in};
 use crate::model::{
     AnnotationText, CheckConfig, ClassChain, Filename, Owner, Qualname, Site, SuppressionOutcome,
     Surface, SymbolName, Violation,
 };
-use crate::parse::SyntaxFailure;
-use crate::rules::{Rule, RULES};
+use crate::parse::{SyntaxFailure, module as parse_module};
+use crate::rules::{RULES, Rule};
 use crate::suppression::{
-    patterns_match, tokens_in, IgnoredFile, IgnoredLines, Lines, OwnedQualnames, Suppressions,
+    IgnoredFile, IgnoredLines, Lines, OwnedQualnames, Suppressions, patterns_match, tokens_in,
 };
+use crate::unparse::unparse;
 
-/// Where the walk currently is. The class chain is here rather than derived from the
-/// qualname because only the walk can tell a class segment from a function's.
 #[derive(Clone)]
-struct Enclosing<'a> {
+struct Enclosing {
     qualname: Qualname,
     classes: ClassChain,
     in_pytest_module: bool,
-    root_models: &'a [String],
 }
 
-impl<'a> Enclosing<'a> {
+impl Enclosing {
     fn named(&self, name: &str) -> Qualname {
-        self.qualname.child(&Qualname(name.to_string()))
+        self.qualname.child(&Qualname(name.to_owned()))
     }
 
-    fn in_function(&self, name: &str) -> Enclosing<'a> {
-        Enclosing {
+    fn in_function(&self, name: &str) -> Self {
+        Self {
             qualname: self.named(name),
             ..self.clone()
         }
     }
 
-    fn in_class(&self, name: &str) -> Enclosing<'a> {
-        Enclosing {
+    fn in_class(&self, name: &str) -> Self {
+        Self {
             qualname: self.named(name),
-            classes: self.classes.child(&Qualname(name.to_string())),
+            classes: self.classes.child(&Qualname(name.to_owned())),
             ..self.clone()
         }
     }
 }
 
-struct Walk<'s> {
-    source: &'s str,
+struct Walk {
+    source: String,
+    root_models: Vec<String>,
     lines: Lines,
     sites: Vec<Site>,
 }
 
-fn mentions<'e>(expressions: impl IntoIterator<Item = &'e Expr>, symbol: &str) -> bool {
+fn mentions<'expr>(expressions: impl IntoIterator<Item = &'expr Expr>, symbol: &str) -> bool {
     expressions
         .into_iter()
         .any(|expression| head_name(expression).0 == symbol)
@@ -69,7 +62,7 @@ fn decorated_with(function: &StmtFunctionDef, symbol: &str) -> bool {
         function
             .decorator_list
             .iter()
-            .map(|d: &Decorator| &d.expression),
+            .map(|decorator: &Decorator| &decorator.expression),
         symbol,
     )
 }
@@ -79,7 +72,7 @@ fn is_dunder(function: &StmtFunctionDef) -> bool {
     name.starts_with("__") && name.ends_with("__")
 }
 
-fn has_exempt_signature(function: &StmtFunctionDef, overloaded: &HashSet<String>) -> bool {
+fn has_exempt_signature(function: &StmtFunctionDef, overloaded: &BTreeSet<String>) -> bool {
     let is_overload_implementation =
         overloaded.contains(function.name.id.as_str()) && !decorated_with(function, "overload");
     is_dunder(function) || is_overload_implementation || decorated_with(function, "override")
@@ -90,15 +83,15 @@ fn pytest_owns_parameters(function: &StmtFunctionDef) -> bool {
 }
 
 fn attribute_name(decorator: &Expr) -> SymbolName {
-    match decorator {
-        Expr::Attribute(attribute) => SymbolName(attribute.attr.id.to_string()),
-        Expr::Call(call) => attribute_name(&call.func),
-        _ => SymbolName(String::new()),
+    if let Expr::Attribute(attribute) = decorator {
+        SymbolName(attribute.attr.id.to_string())
+    } else if let Expr::Call(call) = decorator {
+        attribute_name(&call.func)
+    } else {
+        SymbolName(String::new())
     }
 }
 
-// Matched on the attribute the app object is asked for, so it holds however that object
-// is named — and a bare `@command`, which typer never spells, stays checked.
 fn typer_owns_parameters(function: &StmtFunctionDef) -> bool {
     function
         .decorator_list
@@ -107,22 +100,23 @@ fn typer_owns_parameters(function: &StmtFunctionDef) -> bool {
         .any(|name| name.0 == "command" || name.0 == "callback")
 }
 
-/// `re.sub(r"^.*[/\\]", "", filename).removesuffix(".py")`, then a test_ prefix or a
-/// _test suffix. `.` stops at a newline in both regex engines.
 fn is_pytest_module(filename: &Filename) -> bool {
-    static DIRECTORY: OnceLock<Regex> = OnceLock::new();
-    let directory = DIRECTORY.get_or_init(|| Regex::new(r"^.*[/\\]").expect("compiles"));
-    let base = directory.replacen(&filename.0, 1, "");
-    let stem = base.strip_suffix(".py").unwrap_or(&base);
+    let name = filename.0.as_str();
+    let first_line = name.split('\n').next().unwrap_or_default();
+    let base = first_line
+        .rfind(['/', '\\'])
+        .and_then(|separator| name.get(separator.strict_add(1)..))
+        .unwrap_or(name);
+    let stem = base.strip_suffix(".py").unwrap_or(base);
     stem.starts_with("test_") || stem.ends_with("_test")
 }
 
 fn subclasses_root_model(class_def: &StmtClassDef, extended: &[String]) -> bool {
-    let bases: Vec<&Expr> = match &class_def.arguments {
-        Some(arguments) => arguments.args.iter().collect(),
-        None => Vec::new(),
-    };
-    std::iter::once("RootModel")
+    let bases: Vec<&Expr> = class_def
+        .arguments
+        .as_ref()
+        .map_or_else(Vec::new, |arguments| arguments.args.iter().collect());
+    iter::once("RootModel")
         .chain(extended.iter().map(String::as_str))
         .any(|name| mentions(bases.iter().copied(), name))
 }
@@ -137,8 +131,6 @@ fn parameter_owner(function: &StmtFunctionDef, in_pytest_module: bool) -> Owner 
     Owner::Author
 }
 
-/// Python's `arguments` order: positional-only, positional, keyword-only, then `*args`
-/// and `**kwargs` (ruff stores `*args` before the keyword-only ones).
 fn parameters(function: &StmtFunctionDef) -> Vec<&ruff_python_ast::Parameter> {
     let arguments = &function.parameters;
     arguments
@@ -153,35 +145,31 @@ fn parameters(function: &StmtFunctionDef) -> Vec<&ruff_python_ast::Parameter> {
         .collect()
 }
 
-fn overloaded_names(body: &[Stmt]) -> HashSet<String> {
+fn overloaded_names(body: &[Stmt]) -> BTreeSet<String> {
     body.iter()
-        .filter_map(|node| match node {
-            Stmt::FunctionDef(function) if decorated_with(function, "overload") => {
-                Some(function.name.id.to_string())
-            }
-            _ => None,
-        })
+        .filter_map(Stmt::as_function_def_stmt)
+        .filter(|function| decorated_with(function, "overload"))
+        .map(|function| function.name.id.to_string())
         .collect()
 }
 
-impl Walk<'_> {
+impl Walk {
     fn site(
         &self,
         annotation: &Expr,
         surface: Surface,
         qualname: Qualname,
-        owner: Owner,
         scope: &Enclosing,
     ) -> Site {
         let (line, column) = self.lines.locate(annotation.range().start().to_usize());
         Site {
             line,
-            column: column + 1,
+            column: column.strict_add(1),
             surface,
             qualname,
-            annotation: AnnotationText(crate::unparse::unparse(annotation, self.source)),
+            annotation: AnnotationText(unparse(annotation, &self.source)),
             names: names_in(annotation),
-            owner,
+            owner: Owner::Author,
             enclosing_classes: scope.classes.clone(),
         }
     }
@@ -190,13 +178,13 @@ impl Walk<'_> {
         let owner = parameter_owner(function, scope.in_pytest_module);
         for parameter in parameters(function) {
             if let Some(annotation) = parameter.annotation.as_deref() {
-                let site = self.site(
+                let mut site = self.site(
                     annotation,
                     Surface::Parameter,
                     scope.named(parameter.name.id.as_str()),
-                    owner,
                     scope,
                 );
+                site.owner = owner;
                 self.sites.push(site);
             }
         }
@@ -206,7 +194,7 @@ impl Walk<'_> {
         &mut self,
         function: &StmtFunctionDef,
         scope: &Enclosing,
-        overloaded: &HashSet<String>,
+        overloaded: &BTreeSet<String>,
     ) {
         let inside = scope.in_function(function.name.id.as_str());
         if has_exempt_signature(function, overloaded) {
@@ -214,31 +202,24 @@ impl Walk<'_> {
         }
         self.parameter_sites(function, &inside);
         if let Some(returns) = function.returns.as_deref() {
-            let site = self.site(
-                returns,
-                Surface::Return,
-                inside.qualname.clone(),
-                Owner::Author,
-                &inside,
-            );
+            let site = self.site(returns, Surface::Return, inside.qualname.clone(), &inside);
             self.sites.push(site);
         }
         self.sites_in(&function.body, &inside);
     }
 
     fn class_sites(&mut self, class_def: &StmtClassDef, scope: &Enclosing) {
-        if subclasses_root_model(class_def, scope.root_models) {
+        if subclasses_root_model(class_def, &self.root_models) {
             return;
         }
         let inside = scope.in_class(class_def.name.id.as_str());
         for node in &class_def.body {
             if let Stmt::AnnAssign(assignment) = node {
-                let target = crate::unparse::unparse(&assignment.target, self.source);
+                let target = unparse(&assignment.target, &self.source);
                 let site = self.site(
                     &assignment.annotation,
                     Surface::Attribute,
                     inside.named(&target),
-                    Owner::Author,
                     &inside,
                 );
                 self.sites.push(site);
@@ -250,16 +231,16 @@ impl Walk<'_> {
     fn sites_in(&mut self, body: &[Stmt], scope: &Enclosing) {
         let overloaded = overloaded_names(body);
         for node in body {
-            match node {
-                Stmt::FunctionDef(function) => self.function_sites(function, scope, &overloaded),
-                Stmt::ClassDef(class_def) => self.class_sites(class_def, scope),
-                _ => {}
+            if let Stmt::FunctionDef(function) = node {
+                self.function_sites(function, scope, &overloaded);
+            }
+            if let Stmt::ClassDef(class_def) = node {
+                self.class_sites(class_def, scope);
             }
         }
     }
 }
 
-/// Every annotation site in the module, in walk order. Exposed for the oracle diff.
 pub fn sites(
     module: &ruff_python_ast::ModModule,
     source: &str,
@@ -267,7 +248,8 @@ pub fn sites(
     config: &CheckConfig,
 ) -> Vec<Site> {
     let mut walk = Walk {
-        source,
+        source: source.to_owned(),
+        root_models: config.extend_root_models.clone(),
         lines: Lines::new(source),
         sites: Vec::new(),
     };
@@ -277,18 +259,17 @@ pub fn sites(
             qualname: Qualname::default(),
             classes: ClassChain::default(),
             in_pytest_module: is_pytest_module(filename),
-            root_models: &config.extend_root_models,
         },
     );
     walk.sites
 }
 
-fn violations_at<'r>(
-    site: &'r Site,
-    filename: &'r Filename,
-    rules: &'r [&'static Rule],
-    config: &'r CheckConfig,
-) -> impl Iterator<Item = Violation> + 'r {
+fn violations_at<'site>(
+    site: &'site Site,
+    filename: &'site Filename,
+    rules: &'site [&'static Rule],
+    config: &'site CheckConfig,
+) -> impl Iterator<Item = Violation> + 'site {
     rules
         .iter()
         .filter(|rule| rule.applies(site, config))
@@ -304,11 +285,11 @@ fn violations_at<'r>(
         })
 }
 
-fn owned(sites: &[Site], by: impl Fn(&Site) -> bool) -> OwnedQualnames {
+fn owned(sites: &[Site], owns: impl Fn(&Site) -> bool) -> OwnedQualnames {
     OwnedQualnames(
         sites
             .iter()
-            .filter(|site| by(site))
+            .filter(|site| owns(site))
             .map(|site| site.qualname.clone())
             .collect(),
     )
@@ -322,7 +303,7 @@ fn suppressions(source: &str, sites: &[Site], config: &CheckConfig) -> Suppressi
         parameter_names: config.ignored_parameter_names.clone(),
         attribute_names: config.ignored_attribute_names.clone(),
         inner_class_owned: owned(sites, |site| {
-            !config.ignored_inner_classes.patterns.is_empty()
+            !config.ignored_inner_classes.is_empty()
                 && site
                     .enclosing_classes
                     .inner()
@@ -331,15 +312,12 @@ fn suppressions(source: &str, sites: &[Site], config: &CheckConfig) -> Suppressi
                     .any(|name| patterns_match(&config.ignored_inner_classes, name))
         }),
         pytest_owned: owned(sites, |site| site.owner == Owner::Pytest),
-        // Only bool: click decides flag-ness from the annotation being literally bool,
-        // while a str option can still become an enum or a typer.Option(parser=...).
         typer_owned: owned(sites, |site| {
             config.exempt_typer_args && site.owner == Owner::Typer && site.names.are_only("bool")
         }),
     }
 }
 
-/// The rules the selection enables, in registry order.
 fn enabled(config: &CheckConfig) -> Vec<&'static Rule> {
     RULES
         .iter()
@@ -347,13 +325,12 @@ fn enabled(config: &CheckConfig) -> Vec<&'static Rule> {
         .collect()
 }
 
-/// Port of `check_source`. Parses with `crate::parse::parse_module`.
 pub fn check_source(
     source: &str,
     filename: &Filename,
     config: &CheckConfig,
 ) -> Result<SuppressionOutcome, SyntaxFailure> {
-    let module = crate::parse::parse_module(source)?;
+    let module = parse_module(source)?;
     let rules = enabled(config);
     let sites = sites(&module, source, filename, config);
     let violations: Vec<Violation> = sites
@@ -381,16 +358,19 @@ mod tests {
     }
 
     fn selecting(codes: &[&str]) -> CheckConfig {
-        let selectors: Vec<Selector> = codes.iter().map(|c| Selector(c.to_string())).collect();
+        let selectors: Vec<Selector> = codes
+            .iter()
+            .map(|code| Selector(code.to_string()))
+            .collect();
         CheckConfig::new(selection(Preset::Core, Some(&selectors), &[], &[]).unwrap())
     }
 
     fn patterns(names: &[&str]) -> NamePatterns {
-        NamePatterns::new(names.iter().map(|s| s.to_string()).collect())
+        NamePatterns::new(names.iter().map(ToString::to_string).collect())
     }
 
     fn outcome(source: &str, filename: &str, config: &CheckConfig) -> SuppressionOutcome {
-        check_source(source, &Filename(filename.to_string()), config).expect("parses")
+        check_source(source, &Filename(filename.to_owned()), config).expect("parses")
     }
 
     fn reported(source: &str, filename: &str, config: &CheckConfig) -> Vec<Violation> {
@@ -406,17 +386,23 @@ mod tests {
     }
 
     fn qualnames(violations: &[Violation]) -> Vec<&str> {
-        violations.iter().map(|v| v.qualname.0.as_str()).collect()
+        violations
+            .iter()
+            .map(|found| found.qualname.0.as_str())
+            .collect()
     }
 
     fn codes(violations: &[Violation]) -> Vec<&str> {
-        violations.iter().map(|v| v.code.0.as_str()).collect()
+        violations
+            .iter()
+            .map(|found| found.code.0.as_str())
+            .collect()
     }
 
     fn with_surface(violations: &[Violation]) -> Vec<(&str, Surface)> {
         violations
             .iter()
-            .map(|v| (v.qualname.0.as_str(), v.surface))
+            .map(|found| (found.qualname.0.as_str(), found.surface))
             .collect()
     }
 
@@ -460,18 +446,29 @@ mod tests {
     #[test]
     fn locates_violations_at_the_annotation() {
         let violations = check("def greet(name: str) -> int: ...\n");
-        let located: Vec<(u32, u32)> = violations.iter().map(|v| (v.line, v.column)).collect();
+        let located: Vec<(u32, u32)> = violations
+            .iter()
+            .map(|found| (found.line, found.column))
+            .collect();
         assert_eq!(located, [(1, 17), (1, 25)]);
     }
 
     #[test]
     fn columns_are_utf8_byte_offsets() {
-        let violations = check("def f(é: str, ü: int) -> None: ...\n");
-        let located: Vec<(u32, u32)> = violations.iter().map(|v| (v.line, v.column)).collect();
-        assert_eq!(located, [(1, 11), (1, 20)]);
-        let violations = check("x = 1\r\ndef f(\r\n    a: str) -> None: ...\r\n");
-        let located: Vec<(u32, u32)> = violations.iter().map(|v| (v.line, v.column)).collect();
-        assert_eq!(located, [(3, 8)]);
+        let locate = |source: &str| {
+            check(source)
+                .iter()
+                .map(|found| (found.line, found.column))
+                .collect::<Vec<(u32, u32)>>()
+        };
+        assert_eq!(
+            locate("def f(\u{e9}: str, \u{fc}: int) -> None: ...\n"),
+            [(1, 11), (1, 20)]
+        );
+        assert_eq!(
+            locate("x = 1\r\ndef f(\r\n    a: str) -> None: ...\r\n"),
+            [(3, 8)]
+        );
     }
 
     #[test]
@@ -502,7 +499,13 @@ mod tests {
         let violations = check("def f(x: Name) -> str: ...\n");
         let found: Vec<(&str, Surface, &str)> = violations
             .iter()
-            .map(|v| (v.qualname.0.as_str(), v.surface, v.annotation.0.as_str()))
+            .map(|found| {
+                (
+                    found.qualname.0.as_str(),
+                    found.surface,
+                    found.annotation.0.as_str(),
+                )
+            })
             .collect();
         assert_eq!(found, [("f", Surface::Return, "str")]);
     }
@@ -548,7 +551,13 @@ mod tests {
             let violations = check(&format!("class Thing({base}):\n    count: {annotation}\n"));
             let found: Vec<(&str, Surface, &str)> = violations
                 .iter()
-                .map(|v| (v.qualname.0.as_str(), v.surface, v.annotation.0.as_str()))
+                .map(|found| {
+                    (
+                        found.qualname.0.as_str(),
+                        found.surface,
+                        found.annotation.0.as_str(),
+                    )
+                })
                 .collect();
             assert_eq!(found, [("Thing.count", Surface::Attribute, annotation)]);
         }
@@ -599,7 +608,7 @@ mod tests {
         let violations = check("def f(x: list[list[dict[Name, str]]]) -> None: ...\n");
         let found: Vec<(&str, &str)> = violations
             .iter()
-            .map(|v| (v.qualname.0.as_str(), v.annotation.0.as_str()))
+            .map(|found| (found.qualname.0.as_str(), found.annotation.0.as_str()))
             .collect();
         assert_eq!(found, [("f.x", "list[list[dict[Name, str]]]")]);
     }
@@ -693,8 +702,10 @@ mod tests {
             "class Thing:\n    @override_settings(DEBUG=True)\n    def save(self, force: bool) -> str: ...\n",
         ] {
             let violations = check(source);
-            let annotations: Vec<&str> =
-                violations.iter().map(|v| v.annotation.0.as_str()).collect();
+            let annotations: Vec<&str> = violations
+                .iter()
+                .map(|found| found.annotation.0.as_str())
+                .collect();
             assert_eq!(annotations, ["bool", "str"], "{source}");
         }
     }
@@ -714,7 +725,7 @@ mod tests {
         );
         let found: Vec<(u32, &str)> = violations
             .iter()
-            .map(|v| (v.line, v.annotation.0.as_str()))
+            .map(|found| (found.line, found.annotation.0.as_str()))
             .collect();
         assert_eq!(found, [(2, "int"), (2, "str")]);
     }
@@ -783,7 +794,6 @@ mod tests {
         }
     }
 
-    /// Checked against Python's `re.sub(r"^.*[/\\]", "", ...)`.
     #[test]
     fn pytest_module_names() {
         for (filename, expected) in [
@@ -843,7 +853,7 @@ mod tests {
         let violations = check_with("def f(x: Any, y: Any) -> None: ...\n", &config);
         let found: Vec<(&str, &str)> = violations
             .iter()
-            .map(|v| (v.qualname.0.as_str(), v.code.0.as_str()))
+            .map(|found| (found.qualname.0.as_str(), found.code.0.as_str()))
             .collect();
         assert_eq!(found, [("f.y", "NOPRIM004")]);
     }
@@ -901,7 +911,12 @@ mod tests {
         let found: Vec<(&str, &str)> = outcome
             .suppressed
             .iter()
-            .map(|s| (s.violation.qualname.0.as_str(), s.reason.as_str()))
+            .map(|suppressed| {
+                (
+                    suppressed.violation.qualname.0.as_str(),
+                    suppressed.reason.as_str(),
+                )
+            })
             .collect();
         assert_eq!(found, [("Filter.Meta.fields", "inner-class")]);
     }
@@ -998,7 +1013,7 @@ mod tests {
             let found: Vec<&str> = outcome(source, "a.py", &config())
                 .suppressed
                 .iter()
-                .map(|s| s.reason.as_str())
+                .map(|suppressed| suppressed.reason.as_str())
                 .collect();
             assert_eq!(found, reasons, "{source}");
         }
@@ -1014,42 +1029,75 @@ mod tests {
         let found: Vec<(&str, SuppressionReason)> = outcome
             .suppressed
             .iter()
-            .map(|s| (s.violation.qualname.0.as_str(), s.reason))
+            .map(|suppressed| (suppressed.violation.qualname.0.as_str(), suppressed.reason))
             .collect();
         assert_eq!(found, [("test_walks.tmp_path", SuppressionReason::Pytest)]);
     }
 
+    const TYPER_CASES: &[(&str, &[&str])] = &[
+        (
+            "@app.command()\ndef ship(force: bool = False) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@app.command()\ndef ship(force: Annotated[bool, typer.Option()] = False) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@app.command()\ndef ship(force: bool | None = None) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@app.callback()\ndef cli(verbose: bool = False) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@cli.command('ship')\ndef ship(force: bool = False) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@app.command()\ndef ship(name: str) -> None: ...\n",
+            &["ship.name"],
+        ),
+        (
+            "@app.command()\ndef ship(name: Annotated[str, typer.Option()]) -> None: ...\n",
+            &["ship.name"],
+        ),
+        (
+            "@app.command()\ndef ship(root: Path) -> None: ...\n",
+            &["ship.root"],
+        ),
+        (
+            "@app.command()\ndef ship(flags: list[bool]) -> None: ...\n",
+            &[],
+        ),
+        (
+            "@command_runner.run()\ndef ship(force: bool = False) -> None: ...\n",
+            &["ship.force"],
+        ),
+        (
+            "@command\ndef ship(force: bool = False) -> None: ...\n",
+            &["ship.force"],
+        ),
+        ("@app.command()\ndef ship() -> str: ...\n", &["ship"]),
+        (
+            "@app.command()\ndef ship(force: bool = False) -> None:\n    def inner(raw: bool) -> None: ...\n",
+            &["ship.inner.raw"],
+        ),
+        (
+            "def _helper(force: bool = False) -> None: ...\n",
+            &["_helper.force"],
+        ),
+    ];
+
     #[test]
     fn the_typer_exemption_covers_only_a_command_s_bool_parameters() {
-        for (source, expected) in [
-            ("@app.command()\ndef ship(force: bool = False) -> None: ...\n", &[][..]),
-            (
-                "@app.command()\ndef ship(force: Annotated[bool, typer.Option()] = False) -> None: ...\n",
-                &[],
-            ),
-            ("@app.command()\ndef ship(force: bool | None = None) -> None: ...\n", &[]),
-            ("@app.callback()\ndef cli(verbose: bool = False) -> None: ...\n", &[]),
-            ("@cli.command('ship')\ndef ship(force: bool = False) -> None: ...\n", &[]),
-            ("@app.command()\ndef ship(name: str) -> None: ...\n", &["ship.name"]),
-            (
-                "@app.command()\ndef ship(name: Annotated[str, typer.Option()]) -> None: ...\n",
-                &["ship.name"],
-            ),
-            ("@app.command()\ndef ship(root: Path) -> None: ...\n", &["ship.root"]),
-            ("@app.command()\ndef ship(flags: list[bool]) -> None: ...\n", &[]),
-            (
-                "@command_runner.run()\ndef ship(force: bool = False) -> None: ...\n",
-                &["ship.force"],
-            ),
-            ("@command\ndef ship(force: bool = False) -> None: ...\n", &["ship.force"]),
-            ("@app.command()\ndef ship() -> str: ...\n", &["ship"]),
-            (
-                "@app.command()\ndef ship(force: bool = False) -> None:\n    def inner(raw: bool) -> None: ...\n",
-                &["ship.inner.raw"],
-            ),
-            ("def _helper(force: bool = False) -> None: ...\n", &["_helper.force"]),
-        ] {
-            assert_eq!(qualnames(&check_with(source, &exempting_typer())), expected, "{source}");
+        for &(source, expected) in TYPER_CASES {
+            assert_eq!(
+                qualnames(&check_with(source, &exempting_typer())),
+                expected,
+                "{source}"
+            );
         }
     }
 
@@ -1069,27 +1117,32 @@ mod tests {
         let found: Vec<(&str, &str)> = outcome
             .suppressed
             .iter()
-            .map(|s| (s.violation.qualname.0.as_str(), s.reason.as_str()))
+            .map(|suppressed| {
+                (
+                    suppressed.violation.qualname.0.as_str(),
+                    suppressed.reason.as_str(),
+                )
+            })
             .collect();
         assert_eq!(found, [("ship.force", "typer")]);
     }
 
     #[test]
     fn a_syntax_error_is_propagated() {
-        assert!(check_source("def f(:\n", &Filename("a.py".into()), &config()).is_err());
+        let failure = check_source("def f(:\n", &Filename("a.py".into()), &config()).unwrap_err();
+        assert_eq!(failure.line, 1);
     }
 }
 
-/// Diffs the Rust port against `tests/oracle/expected.json`, which
-/// `tests/oracle/dump_checker.py` writes from the Python implementation. Regenerate it
-/// with `uv run python crates/noprim/tests/oracle/dump_checker.py > .../expected.json`.
 #[cfg(test)]
 mod oracle_tests {
     use super::*;
     use crate::annotations::{names_in_text, text_is_exactly};
     use crate::model::{NamePatterns, Preset, Selector, SuppressedViolation};
+    use crate::rules::{message, selection};
     use crate::suppression::{Comment, Scope};
-    use serde_json::{json, Value};
+    use serde_json::{Map, Value, json};
+    use std::fs::read_to_string;
     use std::path::{Path, PathBuf};
 
     fn oracle_dir() -> PathBuf {
@@ -1102,13 +1155,11 @@ mod oracle_tests {
             extend_root_models: vec!["FrozenRootModel".into()],
             exempt_typer_args: true,
             ignored_inner_classes: NamePatterns::new(vec!["Meta".into()]),
-            ..CheckConfig::new(
-                crate::rules::selection(Preset::Core, Some(&every), &[], &[]).unwrap(),
-            )
+            ..CheckConfig::new(selection(Preset::Core, Some(&every), &[], &[]).unwrap())
         }
     }
 
-    fn violation(violation: &Violation) -> serde_json::Map<String, Value> {
+    fn violation(violation: &Violation) -> Map<String, Value> {
         let value = json!({
             "code": violation.code.0,
             "line": violation.line,
@@ -1117,14 +1168,14 @@ mod oracle_tests {
             "qualname": violation.qualname.0,
             "annotation": violation.annotation.0,
             "owner": violation.owner.as_str(),
-            "message": crate::rules::message(violation),
+            "message": message(violation),
         });
         value.as_object().unwrap().clone()
     }
 
     fn suppressed(item: &SuppressedViolation) -> Value {
         let mut map = violation(&item.violation);
-        map.insert("reason".into(), json!(item.reason.as_str()));
+        let _replaced = map.insert("reason".into(), json!(item.reason.as_str()));
         Value::Object(map)
     }
 
@@ -1137,15 +1188,15 @@ mod oracle_tests {
             "annotation": site.annotation.0,
             "names": site.names.0.iter().collect::<Vec<_>>(),
             "owner": site.owner.as_str(),
-            "enclosing_classes": site.enclosing_classes.0.iter().map(|q| &q.0).collect::<Vec<_>>(),
+            "enclosing_classes": site.enclosing_classes.0.iter().map(|qualname| &qualname.0).collect::<Vec<_>>(),
         })
     }
 
     fn dump_file(path: &Path) -> Value {
-        let source = std::fs::read_to_string(path).unwrap();
+        let source = read_to_string(path).unwrap();
         let filename = Filename(path.file_name().unwrap().to_string_lossy().into_owned());
         let config = config();
-        let module = match crate::parse::parse_module(&source) {
+        let module = match parse_module(&source) {
             Ok(module) => module,
             Err(failure) => return json!({"error": [failure.line, failure.column, failure.msg]}),
         };
@@ -1155,42 +1206,69 @@ mod oracle_tests {
         json!({
             "error": null,
             "sites": found.iter().map(site).collect::<Vec<_>>(),
-            "reported": outcome.reported.iter().map(|v| Value::Object(violation(v))).collect::<Vec<_>>(),
+            "reported": outcome.reported.iter().map(|reported| Value::Object(violation(reported))).collect::<Vec<_>>(),
             "suppressed": outcome.suppressed.iter().map(suppressed).collect::<Vec<_>>(),
-            "comments": tokens.comments.iter().map(|(line, c)| json!([line, c.0])).collect::<Vec<_>>(),
+            "comments": tokens.comments.iter().map(|(line, comment)| json!([line, comment.0])).collect::<Vec<_>>(),
             "first_code_line": tokens.first_code_line,
         })
     }
 
     fn codes(comment: &str, scope: Scope) -> Value {
-        match Comment(comment.into()).ignored_codes(scope) {
-            None => Value::Null,
-            Some(codes) => match codes.0 {
-                None => Value::Null,
-                Some(set) => json!(set.into_iter().map(|c| c.0).collect::<Vec<_>>()),
-            },
+        Comment(comment.into())
+            .ignored_codes(scope)
+            .and_then(|codes| codes.0)
+            .map_or(Value::Null, |set| {
+                json!(set.into_iter().map(|code| code.0).collect::<Vec<_>>())
+            })
+    }
+
+    fn shown(value: Option<&Value>) -> String {
+        value.map(Value::to_string).unwrap_or_default()
+    }
+
+    fn key_mismatches(name: &str, key: &str, got: &Value, want: &Value) -> Vec<String> {
+        let (Some(Value::Array(got_items)), Some(Value::Array(want_items))) =
+            (got.get(key), want.get(key))
+        else {
+            return if got.get(key) == want.get(key) {
+                Vec::new()
+            } else {
+                vec![format!(
+                    "{name} {key}:\n  rust:   {}\n  python: {}",
+                    shown(got.get(key)),
+                    shown(want.get(key))
+                )]
+            };
+        };
+        (0..got_items.len().max(want_items.len()))
+            .filter(|index| got_items.get(*index) != want_items.get(*index))
+            .map(|index| {
+                format!(
+                    "{name} {key}[{index}]:\n  rust:   {}\n  python: {}",
+                    shown(got_items.get(index)),
+                    shown(want_items.get(index))
+                )
+            })
+            .collect()
+    }
+
+    fn rule_mismatches(expected: &Value) -> Vec<String> {
+        let rules: Vec<Value> = RULES
+            .iter()
+            .map(|rule| {
+                json!({"code": rule.code, "name": rule.name, "example": rule.example,
+                       "in_preset": rule.in_preset.map(Preset::as_str)})
+            })
+            .collect();
+        if json!(rules) == expected["rules"] {
+            Vec::new()
+        } else {
+            vec!["rules".to_owned()]
         }
     }
 
-    #[test]
-    fn matches_python_oracle() {
-        let expected: Value = serde_json::from_str(
-            &std::fs::read_to_string(oracle_dir().join("expected.json")).unwrap(),
-        )
-        .unwrap();
+    fn file_mismatches(expected: &Value) -> Vec<String> {
         let mut mismatches = Vec::new();
-
-        let rules: Vec<Value> = RULES
-            .iter()
-            .map(|r| {
-                json!({"code": r.code, "name": r.name, "example": r.example,
-                       "in_preset": r.in_preset.map(Preset::as_str)})
-            })
-            .collect();
-        if json!(rules) != expected["rules"] {
-            mismatches.push("rules".to_string());
-        }
-
         for (name, want) in expected["files"].as_object().unwrap() {
             let got = dump_file(&oracle_dir().join("corpus").join(name));
             for key in [
@@ -1201,28 +1279,14 @@ mod oracle_tests {
                 "comments",
                 "first_code_line",
             ] {
-                if let (Some(Value::Array(got)), Some(Value::Array(want))) =
-                    (got.get(key), want.get(key))
-                {
-                    for index in 0..got.len().max(want.len()) {
-                        if got.get(index) != want.get(index) {
-                            mismatches.push(format!(
-                                "{name} {key}[{index}]:\n  rust:   {}\n  python: {}",
-                                got.get(index).map(Value::to_string).unwrap_or_default(),
-                                want.get(index).map(Value::to_string).unwrap_or_default()
-                            ));
-                        }
-                    }
-                } else if got.get(key) != want.get(key) {
-                    mismatches.push(format!(
-                        "{name} {key}:\n  rust:   {}\n  python: {}",
-                        got.get(key).map(Value::to_string).unwrap_or_default(),
-                        want.get(key).map(Value::to_string).unwrap_or_default()
-                    ));
-                }
+                mismatches.extend(key_mismatches(name, key, &got, want));
             }
         }
+        mismatches
+    }
 
+    fn grammar_mismatches(expected: &Value) -> Vec<String> {
+        let mut mismatches = Vec::new();
         for probe in expected["grammar"].as_array().unwrap() {
             let comment = probe["comment"].as_str().unwrap();
             let got = json!({
@@ -1236,7 +1300,11 @@ mod oracle_tests {
                 mismatches.push(format!("grammar {got} != {probe}"));
             }
         }
+        mismatches
+    }
 
+    fn annotation_mismatches(expected: &Value) -> Vec<String> {
+        let mut mismatches = Vec::new();
         for probe in expected["names_in_text"].as_array().unwrap() {
             let text = AnnotationText(probe["text"].as_str().unwrap().into());
             let got = json!({
@@ -1248,7 +1316,6 @@ mod oracle_tests {
                 mismatches.push(format!("names_in_text {got} != {probe}"));
             }
         }
-
         for probe in expected["pytest_module"].as_array().unwrap() {
             let filename = probe["filename"].as_str().unwrap();
             let got = json!({"filename": filename,
@@ -1257,7 +1324,21 @@ mod oracle_tests {
                 mismatches.push(format!("pytest_module {got} != {probe}"));
             }
         }
+        mismatches
+    }
 
+    #[test]
+    fn matches_python_oracle() {
+        let expected: Value =
+            serde_json::from_str(&read_to_string(oracle_dir().join("expected.json")).unwrap())
+                .unwrap();
+        let mismatches: Vec<String> = [
+            rule_mismatches(&expected),
+            file_mismatches(&expected),
+            grammar_mismatches(&expected),
+            annotation_mismatches(&expected),
+        ]
+        .concat();
         assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     }
 }
