@@ -1,11 +1,3 @@
-//! Evaluate grammar actions, which are C expressions, closely enough for `pegen`.
-//!
-//! What matters to acceptance and errors is the AST node kinds and positions that
-//! `invalid_*` rules inspect, the helpers that raise, and the ones that return NULL.
-//!
-//! Functions this file does not know build a generic node named after the function,
-//! which is never NULL, as almost all of `CPython`'s AST constructors are.
-
 use core::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -13,7 +5,6 @@ use super::grammar::ACTIONS;
 use super::peg::{Parser, Pos, Value};
 use super::strings::StringHelpers as _;
 
-/// A parsed action: the subset of C the grammar's actions are written in.
 #[derive(Debug, Clone)]
 enum CExpr {
     Ident(String),
@@ -29,10 +20,8 @@ enum CExpr {
     Cond(Box<Self>, Box<Self>, Box<Self>),
 }
 
-/// The two-character operators the actions use.
 const TWO_CHAR_OPERATORS: [&str; 7] = ["->", "==", "!=", "&&", "||", "<=", ">="];
 
-/// Split an action into C tokens.
 fn lex(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text.trim_start_matches(|character: char| character.is_ascii_whitespace());
@@ -44,7 +33,6 @@ fn lex(text: &str) -> Vec<String> {
     out
 }
 
-/// The byte length of the token `rest` starts with.
 fn token_len(rest: &str) -> usize {
     let is_word = |character: char| character.is_ascii_alphanumeric() || character == '_';
     if rest.starts_with('"') {
@@ -62,7 +50,6 @@ fn token_len(rest: &str) -> usize {
     }
 }
 
-/// The byte length of the string literal `rest` starts with, quotes included.
 fn string_literal_len(rest: &str) -> usize {
     let mut escaped = false;
     for (index, byte) in rest.bytes().enumerate().skip(1) {
@@ -99,7 +86,6 @@ fn is_type_name(name: &str) -> bool {
         )
 }
 
-/// A recursive-descent parser over one action's tokens.
 struct CParser {
     tokens: Vec<String>,
     index: usize,
@@ -116,14 +102,12 @@ impl CParser {
             .map_or("", String::as_str)
     }
 
-    /// The next token, consumed; empty past the end.
     fn next(&mut self) -> String {
         let token = self.tokens.get(self.index).cloned().unwrap_or_default();
         self.advance();
         token
     }
 
-    /// Consume the next token.
     const fn advance(&mut self) {
         self.index = self.index.strict_add(1);
     }
@@ -175,8 +159,6 @@ impl CParser {
         left
     }
 
-    /// Whether token `k` ahead starts a type: a known type name, or any name followed
-    /// by a `*`.
     fn is_type_at(&self, k: usize) -> bool {
         let name = self.peek_at(k);
         let pointer = self.peek_at(k.strict_add(1)) == "*";
@@ -237,7 +219,6 @@ impl CParser {
         }
     }
 
-    /// The arguments of a call whose `(` was consumed, through its `)`.
     fn call_args(&mut self) -> Vec<CExpr> {
         let mut args = Vec::new();
         while !matches!(self.peek(), ")" | "") {
@@ -250,7 +231,6 @@ impl CParser {
         args
     }
 
-    /// One call argument: a type (as in `sizeof`-like helpers) or an expression.
     fn call_arg(&mut self) -> CExpr {
         if self.is_type_at(0) && matches!(self.peek_at(1), "," | ")" | "*") {
             self.advance();
@@ -283,7 +263,6 @@ impl CParser {
     }
 }
 
-/// The value of a C string literal, quotes included.
 fn unescape(quoted: &str) -> String {
     let inner = quoted
         .strip_prefix('"')
@@ -305,7 +284,6 @@ fn unescape(quoted: &str) -> String {
     out
 }
 
-/// Action `action`, parsed once for the whole process.
 fn parsed(action: usize) -> Option<&'static CExpr> {
     static PARSED: OnceLock<Vec<CExpr>> = OnceLock::new();
     let all = PARSED.get_or_init(|| {
@@ -328,7 +306,6 @@ fn parsed(action: usize) -> Option<&'static CExpr> {
     all.get(action)
 }
 
-/// Run action `action` for an alternative that started at token `start`.
 #[expect(
     clippy::min_ident_chars,
     reason = "min_ident_chars counts the anonymous lifetime `'_` that elided_lifetimes_in_paths requires; naming it instead trips single_use_lifetimes"
@@ -347,8 +324,6 @@ pub fn run(
     parsed(action).map_or(Value::Null, |expr| env.eval(expr))
 }
 
-/// One action's run: the parser, the variables the action can name, and where its
-/// alternative started.
 struct Env<'run, 'tokens> {
     parser: &'run mut Parser<'tokens>,
     vars: &'run [(Option<&'static str>, Value)],
@@ -376,13 +351,11 @@ const fn int(value: &Value) -> i64 {
     }
 }
 
-/// A `usize` as a C int; no count in a parse comes near the limit.
 #[must_use]
 pub fn count(value: usize) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
 }
 
-/// The items of an `asdl_seq`: NULL is empty, and a lone value is a sequence of one.
 #[must_use]
 pub fn seq(value: &Value) -> Vec<Value> {
     match value {
@@ -397,7 +370,6 @@ pub fn seq(value: &Value) -> Vec<Value> {
     }
 }
 
-/// The kind of a node, or empty for anything else.
 #[must_use]
 pub fn kind_of(value: &Value) -> &str {
     if let Value::Node(node) = value {
@@ -407,7 +379,6 @@ pub fn kind_of(value: &Value) -> &str {
     }
 }
 
-/// Argument `i` of a node, or NULL.
 #[must_use]
 pub fn arg(value: &Value, i: usize) -> Value {
     if let Value::Node(node) = value {
@@ -417,32 +388,26 @@ pub fn arg(value: &Value, i: usize) -> Value {
     }
 }
 
-/// `int` arguments of `%c` hold a code point; C passes it on as an unsigned int.
 fn format_char(code: i64) -> char {
-    // The low 32 bits, as the C cast to `unsigned int` keeps.
     u32::try_from(code & 0xFFFF_FFFF)
         .ok()
         .and_then(char::from_u32)
         .unwrap_or('?')
 }
 
-/// The evaluated arguments of a helper call.
 struct CallArgs {
     values: Vec<Value>,
 }
 
 impl CallArgs {
-    /// Argument `index`, or NULL when the call has fewer.
     fn at(&self, index: usize) -> Value {
         self.values.get(index).cloned().unwrap_or(Value::Null)
     }
 
-    /// The arguments from `index` on, as a varargs helper sees them.
     fn from(&self, index: usize) -> &[Value] {
         self.values.get(index..).unwrap_or_default()
     }
 
-    /// The position an `EXTRA` argument carries, if any.
     fn extra(&self) -> Option<Pos> {
         self.values.iter().find_map(|value| {
             if let Value::Extra(pos) = value {
@@ -454,7 +419,6 @@ impl CallArgs {
     }
 }
 
-/// `lineno`, `col_offset`, `end_lineno`, `end_col_offset` of a token or node.
 #[must_use]
 #[expect(
     clippy::min_ident_chars,
@@ -527,7 +491,6 @@ impl Env<'_, '_> {
             "args" => arg(value, 1),
             "keywords" => arg(value, 2),
             "arena" => Value::Null,
-            // `->v`, `.Name`, `.Call`: views of the same node.
             _ => value.clone(),
         }
     }
@@ -563,7 +526,6 @@ impl Env<'_, '_> {
         out
     }
 
-    /// `RAISE_ERROR_KNOWN_LOCATION` at the start of `at`.
     fn raise_known(&mut self, at: &Value, msg: String) -> Value {
         match pos_of(self.parser, at) {
             Some(pos) => self.parser.raise_at(pos.lineno, pos.col.strict_add(1), msg),
@@ -592,7 +554,6 @@ impl Env<'_, '_> {
                 self.action_field(&base_value, name)
             }
             CExpr::Index(base, index) => {
-                // The base is evaluated for its effects; only the index is kept.
                 let _base: Value = self.eval(base);
                 let index_value = int(&self.eval(index));
                 Value::Tok(usize::try_from(index_value.max(0)).unwrap_or(usize::MAX))
@@ -615,7 +576,6 @@ impl Env<'_, '_> {
         }
     }
 
-    /// A C binary operator on two evaluated operands.
     fn binary_op(&self, operator: &str, left: &Value, right: &Value) -> i64 {
         match operator {
             "+" => int(left).strict_add(int(right)),
@@ -643,8 +603,6 @@ impl Env<'_, '_> {
     }
 
     fn call(&mut self, name: &'static str, args: &'static [CExpr]) -> Value {
-        // Only the taken branch of a conditional is evaluated, so arguments are evaluated
-        // eagerly here: none of the helpers below has side effects in its arguments.
         let call = CallArgs {
             values: args.iter().map(|arg_expr| self.eval(arg_expr)).collect(),
         };
@@ -663,7 +621,6 @@ impl Env<'_, '_> {
         generic_node(name, call)
     }
 
-    /// The helpers that raise a `SyntaxError`, and only that.
     fn raising_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
         match name {
             "RAISE_SYNTAX_ERROR"
@@ -713,7 +670,6 @@ impl Env<'_, '_> {
         }
     }
 
-    /// `RAISE_SYNTAX_ERROR_INVALID_TARGET(type, e)`.
     fn raise_invalid_target(&mut self, call: &CallArgs) -> Value {
         let targets = self.action_str(&call.at(0));
         let Some(target) = invalid_target(&call.at(1), &targets) else {
@@ -728,7 +684,6 @@ impl Env<'_, '_> {
         self.raise_known(&target, msg)
     }
 
-    /// The helpers that check a construct and either pass it through or raise.
     fn checking_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
         match name {
             "CHECK"
@@ -764,8 +719,6 @@ impl Env<'_, '_> {
         }
     }
 
-    /// `_PyPegen_check_barry_as_flufl`: `<>` only under `barry_as_FLUFL`, `!=` only
-    /// without it.
     fn check_barry_as_flufl(&mut self, call: &CallArgs) -> Value {
         let Value::Tok(index) = call.at(1) else {
             return Value::Int(0);
@@ -782,7 +735,6 @@ impl Env<'_, '_> {
         Value::Int(0)
     }
 
-    /// `_PyPegen_ensure_real` / `_PyPegen_ensure_imaginary` on `expr`.
     fn ensure_complex_part(&mut self, real: bool, expr: Value) -> Value {
         let complex =
             kind_of(&expr) == "Constant" && matches!(arg(&expr, 0), Value::Ident("complex"));
@@ -797,7 +749,6 @@ impl Env<'_, '_> {
         expr
     }
 
-    /// `_PyPegen_check_fstring_conversion`: the conversion must follow the `!` directly.
     fn check_fstring_conversion(&mut self, call: &CallArgs) -> Value {
         let (token, conv) = (call.at(1), call.at(2));
         let (Some(token_pos), Some(conv_pos)) =
@@ -814,7 +765,6 @@ impl Env<'_, '_> {
         Value::node("Result", vec![conv], None)
     }
 
-    /// The helpers that build nodes, strings among them.
     fn node_helper(&mut self, name: &str, call: &CallArgs) -> Option<Value> {
         let value = match name {
             "_PyPegen_get_expr_name" => Value::Str(expr_name(&call.at(0)).into()),
@@ -848,7 +798,6 @@ impl Env<'_, '_> {
         Some(value)
     }
 
-    /// `_PyPegen_join_names_with_dot`: a `Name` spanning both.
     fn join_names_with_dot(&self, call: &CallArgs) -> Value {
         let (first_name, last_name) = (call.at(1), call.at(2));
         let joined = format!(
@@ -871,7 +820,6 @@ impl Env<'_, '_> {
     }
 }
 
-/// The helpers that only rearrange sequences.
 fn sequence_helper(name: &str, call: &CallArgs) -> Option<Value> {
     let value = match name {
         "_PyPegen_get_last_comprehension_item" => last_comprehension_item(&call.at(0)),
@@ -887,7 +835,6 @@ fn sequence_helper(name: &str, call: &CallArgs) -> Option<Value> {
     Some(value)
 }
 
-/// The helpers that build sequences and pairs out of their arguments.
 fn building_helper(name: &str, call: &CallArgs) -> Option<Value> {
     let value = match name {
         "_PyPegen_singleton_seq" => Value::Seq(vec![call.at(1)].into()),
@@ -933,17 +880,14 @@ fn building_helper(name: &str, call: &CallArgs) -> Option<Value> {
     Some(value)
 }
 
-/// An `asdl_seq` of `items`.
 fn sequence(items: Vec<Value>) -> Value {
     Value::Seq(items.into())
 }
 
-/// A node of `kind` holding the call's first two arguments after the parser.
 fn pair_node(kind: &'static str, call: &CallArgs) -> Value {
     Value::node(kind, vec![call.at(1), call.at(2)], None)
 }
 
-/// What a function this file does not know builds: a node named after it.
 fn generic_node(name: &'static str, call: CallArgs) -> Value {
     let kind = name.strip_prefix("_PyAST_").unwrap_or(name);
     let pos = call.extra();
@@ -955,7 +899,6 @@ fn generic_node(name: &'static str, call: CallArgs) -> Value {
     Value::node(kind, args, pos)
 }
 
-/// `_PyPegen_get_expr_name`'s name for the kind of `value`.
 fn expr_name(value: &Value) -> &'static str {
     match kind_of(value) {
         "Attribute" => "attribute",
@@ -985,12 +928,10 @@ fn expr_name(value: &Value) -> &'static str {
         "Compare" => "comparison",
         "IfExp" => "conditional expression",
         "NamedExpr" => "named expression",
-        // `BoolOp`, `BinOp` and `UnaryOp` among them.
         _ => "expression",
     }
 }
 
-/// The name of a constant written as the C identifier `name`.
 fn constant_name(name: &str) -> &'static str {
     match name {
         "Py_None" => "None",
@@ -1047,7 +988,6 @@ fn keyword_or_starred(items: &Value, keywords: bool) -> Value {
     }
 }
 
-/// Decimal integer literals longer than `sys.get_int_max_str_digits()` (4300).
 #[must_use]
 pub fn too_many_digits(text: &str) -> Option<usize> {
     let lower = text.to_ascii_lowercase();

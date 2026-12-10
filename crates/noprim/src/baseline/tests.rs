@@ -1,5 +1,3 @@
-//! Ports of `noprim_core/test_baseline.py` and `noprim_io/test_baseline.py`, plus
-//! byte-for-byte goldens written by the Python implementation (`golden/`).
 use super::write as write_baseline;
 use super::*;
 use crate::check::pyos::not_a_directory;
@@ -10,8 +8,6 @@ use core::slice;
 use serde_json::{from_str, json};
 use std::fs::{create_dir_all, read_to_string, write as fs_write};
 use std::os::unix::fs::symlink;
-
-// ---------------------------------------------------------------- helpers
 
 fn key_in(filename: &str, qualname: &str) -> BaselineKey {
     BaselineKey {
@@ -77,8 +73,6 @@ where
 {
     result.unwrap_err().message().to_owned()
 }
-
-// ---------------------------------------------------------------- core
 
 fn keyed(qualnames: &[&str]) -> Vec<KeyedViolation> {
     qualnames
@@ -205,8 +199,6 @@ fn stale_entries_are_sorted_and_touched_covers_prunable_and_found_files() {
     );
 }
 
-// ---------------------------------------------------------------- io: layouts
-
 #[test]
 fn round_trips_a_single_file_baseline() {
     let tmp = TempDir::new();
@@ -286,7 +278,6 @@ fn a_split_write_leaves_files_it_did_not_touch_alone() {
         &touched(&["a.py", "b.py"]),
     )
     .unwrap();
-    // Hand-edited, so a rewrite would show.
     let edited = read_to_string(path.join("b.py.json"))
         .unwrap()
         .replace('\n', "\n ");
@@ -335,7 +326,6 @@ fn a_split_write_deletes_the_file_of_a_source_file_with_no_entries() {
     .unwrap();
 
     assert_eq!(result.deleted, 1);
-    // An empty directory is dirty locally and absent for everyone who pulls.
     assert_eq!(read_dir(&path).unwrap().count(), 0);
 }
 
@@ -405,7 +395,6 @@ fn any_json_entry_at_any_depth_makes_a_split_baseline_hidden_ones_too() {
 
 #[test]
 fn a_directory_named_like_a_document_is_read_as_one() {
-    // rglob("*.json") matches directories too, and reading one is an OSError.
     let tmp = TempDir::new();
     let path = tmp.path().join("baseline");
     create_dir_all(path.join("odd.json")).unwrap();
@@ -504,8 +493,6 @@ fn a_split_directory_is_not_a_single_baseline() {
     assert!(message(result).contains("--baseline-layout split"));
 }
 
-// ---------------------------------------------------------------- io: validation
-
 #[test]
 fn rejects_a_baseline_that_is_not_json() {
     let tmp = TempDir::new();
@@ -596,8 +583,6 @@ fn an_older_baseline_asks_to_be_regenerated() {
 const ENTRY: &str =
     r#"{"code":"NOPRIM001","surface":"parameter","qualname":"f","annotation":"str"}"#;
 
-/// A document and what pydantic made of it: `Ok(n)` for a valid one with n entries,
-/// `Err("malformed")`, or `Err("<version>; <remedy>")`.
 type Case = (String, Result<usize, &'static str>);
 
 fn version_cases() -> Vec<Case> {
@@ -679,7 +664,6 @@ fn document_cases() -> Vec<Case> {
     (format!(r#"{{"version":2,"files":{{"a":[{}]}}}}"#, ENTRY.replace(r#""f""#, "null")), Err("malformed")),
     (format!(r#"{{"version":2,"files":{{"a":[{}{}]}}}}"#, ENTRY.strip_suffix('}').unwrap(), r#","extra":1}"#), Ok(1)),
     (format!(r#"{{"version":2,"files":{{"a":[{ENTRY},]}}}}"#), Err("malformed")),
-    // A version-1 document has no codes, so it fails validation before its version is read.
     (format!(r#"{{"version":1,"files":{{"a":[{without_code}]}}}}"#), Err("malformed")),
     (r#"{"version":2,"files":{"a":[{"code":"X","surface":"parameter","qualname":"f","annotation":"s","code":"Y"}]}}"#.into(), Ok(1)),
     (r#"{"version":2,"files":null}"#.into(), Err("malformed")),
@@ -763,7 +747,6 @@ fn more_cases() -> Vec<Case> {
     ]
 }
 
-/// What reading the single-layout baseline at `path` gave, in the cases' terms.
 fn verdict(path: &Path) -> Result<usize, String> {
     match read(path, Layout::Single) {
         Ok(keys) => Ok(keys.len()),
@@ -774,7 +757,6 @@ fn verdict(path: &Path) -> Result<usize, String> {
             if let Some(version) = rest.strip_prefix("unsupported baseline version ") {
                 return Err(version.to_owned());
             }
-            // Any other message fails the comparison with the expected outcome.
             Err(if rest == "not a valid noprim baseline" {
                 "malformed".to_owned()
             } else {
@@ -784,7 +766,6 @@ fn verdict(path: &Path) -> Result<usize, String> {
     }
 }
 
-/// What pydantic 2.13.4 made of each document under `CPython` 3.13.
 #[test]
 fn validates_documents_as_pydantic_does() {
     let tmp = TempDir::new();
@@ -815,9 +796,6 @@ fn rejects_invalid_utf8() {
     assert!(message(read(&path, Layout::Single)).ends_with("not a valid noprim baseline"));
 }
 
-// ---------------------------------------------------------------- io: goldens
-
-/// The keys `scratch/golden.py` wrote `golden/` from, with the Python implementation.
 fn golden_keys() -> Baseline {
     [
         ("src/b.py", "NOPRIM001", "parameter", "f.x", "int"),
@@ -923,7 +901,6 @@ fn writes_split_files_byte_for_byte_as_python_does() {
     ] {
         assert_eq!(read_to_string(path.join(name)).unwrap(), golden, "{name}");
     }
-    // Kept out of the repo: non-ASCII filenames do not survive every checkout.
     assert!(path.join("src/\u{e9}/\u{fc}.py.json").is_file());
     assert!(path.join("emoji/\u{1f600}.py.json").is_file());
     let found: Vec<String> = documents(&path)
@@ -944,8 +921,6 @@ fn writes_split_files_byte_for_byte_as_python_does() {
     );
     assert_eq!(read(&path, Layout::Split).unwrap(), keys);
 }
-
-// ---------------------------------------------------------------- io: anchoring
 
 #[test]
 fn keys_violations_relative_to_the_repo_above_the_baseline() {
@@ -994,7 +969,6 @@ fn keys_through_symlinks_to_where_the_file_lives() {
 
     let keyed = keyed_violations(&[violation], &path).unwrap();
 
-    // realpath resolves `link` before applying `..`, so this is `<tmp>/real/a.py`.
     assert_eq!(keyed[0].key.filename.0, "real/a.py");
 }
 
@@ -1116,8 +1090,6 @@ fn an_entry_whose_file_still_exists_but_was_not_walked_is_not_prunable() {
 
     assert!(prunable.is_empty());
 }
-
-// ---------------------------------------------------------------- io: write failures
 
 #[test]
 fn writing_where_a_file_blocks_the_mirror_fails_with_python_s_os_error() {

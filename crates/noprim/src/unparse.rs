@@ -1,12 +1,3 @@
-//! OWNER: agent A. CPython-compatible `ast.unparse` for expressions.
-//!
-//! A port of the expression half of `CPython` 3.13's `Lib/ast.py` `_Unparser`.
-//! Each method notes the `_Unparser` method it mirrors. Ruff's AST differs
-//! from `CPython`'s in a few places (numbers keep their parsed value, strings
-//! keep their implicitly concatenated parts, f-string debug text is stored on
-//! the interpolation), and those are normalised here to what `CPython`'s parser
-//! would have produced.
-/// The code points `str.isprintable()` rejects, generated from `CPython`.
 pub mod printable;
 pub mod pyrepr;
 
@@ -20,8 +11,6 @@ use ruff_python_ast::{
     ParameterWithDefault, Parameters, UnaryOp,
 };
 
-/// Exactly what `CPython` 3.13's `ast.unparse(expr)` returns for the same expression.
-/// `source` is the whole module text, in case original spelling is needed.
 #[must_use]
 pub fn unparse(expr: &Expr, source: &str) -> String {
     let mut unparser = Unparser::new(source);
@@ -29,7 +18,6 @@ pub fn unparse(expr: &Expr, source: &str) -> String {
     unparser.out
 }
 
-// `_Precedence`. Values follow CPython's `auto()` numbering; `BOR == EXPR`.
 const NAMED_EXPR: u8 = 1;
 const TUPLE: u8 = 2;
 const YIELD: u8 = 3;
@@ -50,41 +38,28 @@ const POWER: u8 = 16;
 const AWAIT: u8 = 17;
 const ATOM: u8 = 18;
 
-/// `_Precedence.next()`: saturates at `ATOM`.
 fn next(precedence: u8) -> u8 {
     precedence.saturating_add(1).min(ATOM)
 }
 
-/// The triple quotes.
 const MULTI_QUOTES: [&str; 2] = ["\"\"\"", "'''"];
-/// Every quote `_str_literal_helper` may choose, in preference order.
 const ALL_QUOTES: [&str; 4] = ["'", "\"", "\"\"\"", "'''"];
 
-/// `CPython`'s `JoinedStr.values` / `FormattedValue` shape.
 enum FPart<'expr> {
-    /// A `Constant` string.
     Constant(String),
-    /// A `FormattedValue`.
     Formatted {
-        /// The interpolated expression.
         expr: &'expr Expr,
-        /// `!s`, `!r` or `!a`, if any.
         conversion: Option<char>,
-        /// The format spec's own values, if any.
         format_spec: Option<Vec<Self>>,
     },
 }
 
-/// `_Unparser`: writes into `out`.
 struct Unparser<'src> {
-    /// What has been written so far.
     out: String,
-    /// The whole module text.
     source: &'src str,
 }
 
 impl<'src> Unparser<'src> {
-    /// An unparser with nothing written yet.
     const fn new(source: &'src str) -> Self {
         Self {
             out: String::new(),
@@ -92,19 +67,16 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `write`.
     fn write(&mut self, text: &str) {
         self.out.push_str(text);
     }
 
-    /// Writes `start` when `condition` holds: half of `delimit_if`.
     fn open_if(&mut self, condition: bool, start: &str) {
         if condition {
             self.write(start);
         }
     }
 
-    /// `items_view`: a single item gets a trailing comma.
     fn items_view(&mut self, items: &[Expr]) {
         if let [item] = items {
             self.expr(item, TEST);
@@ -114,7 +86,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `interleave(lambda: write(", "), traverse, items)`.
     fn interleave(&mut self, items: &[Expr], precedence: u8) {
         for (index, item) in items.iter().enumerate() {
             if index > 0 {
@@ -124,8 +95,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `traverse(node)` where `precedence` is what the parent set via
-    /// `set_precedence` (`CPython`'s default is `TEST`).
     fn expr(&mut self, expr: &Expr, precedence: u8) {
         match expr {
             Expr::BoolOp(node) => self.bool_op(node, precedence),
@@ -183,12 +152,10 @@ impl<'src> Unparser<'src> {
             }
             Expr::Tuple(node) => self.tuple(node, precedence),
             Expr::Slice(node) => self.slice(node),
-            // Not Python syntax; only produced in IPython mode.
             Expr::IpyEscapeCommand(node) => self.write(&node.value),
         }
     }
 
-    /// `delimit_if("(", ")", condition)` around whatever `body` writes.
     fn delimited<F>(&mut self, condition: bool, body: F)
     where
         F: FnOnce(&mut Self),
@@ -198,7 +165,6 @@ impl<'src> Unparser<'src> {
         self.open_if(condition, ")");
     }
 
-    /// `visit_BoolOp`.
     fn bool_op(&mut self, node: &ExprBoolOp, precedence: u8) {
         let (operator, mut operator_precedence) = match node.op {
             BoolOp::And => (" and ", BOOL_AND),
@@ -210,14 +176,12 @@ impl<'src> Unparser<'src> {
             if index > 0 {
                 self.write(operator);
             }
-            // `increasing_level_traverse`: each operand binds tighter.
             operator_precedence = next(operator_precedence);
             self.expr(value, operator_precedence);
         }
         self.open_if(parens, ")");
     }
 
-    /// `visit_BinOp`.
     fn bin_op(&mut self, node: &ExprBinOp, precedence: u8) {
         let (operator, operator_precedence) = binop(node.op);
         let (left, right) = if node.op == Operator::Pow {
@@ -234,7 +198,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_UnaryOp`.
     fn unary_op(&mut self, node: &ExprUnaryOp, precedence: u8) {
         let (operator, operator_precedence) = match node.op {
             UnaryOp::Invert => ("~", FACTOR),
@@ -251,7 +214,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_Lambda`.
     fn lambda(&mut self, node: &ExprLambda, precedence: u8) {
         self.delimited(precedence > TEST, |this| {
             this.write("lambda");
@@ -268,7 +230,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_IfExp`.
     fn if_exp(&mut self, node: &ExprIf, precedence: u8) {
         self.delimited(precedence > TEST, |this| {
             this.expr(&node.body, next(TEST));
@@ -279,7 +240,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_Dict`.
     fn dict(&mut self, node: &ExprDict) {
         self.write("{");
         for (index, item) in node.items.iter().enumerate() {
@@ -298,7 +258,6 @@ impl<'src> Unparser<'src> {
         self.write("}");
     }
 
-    /// `visit_Set`.
     fn set(&mut self, node: &ExprSet) {
         if node.elts.is_empty() {
             self.write("{*()}");
@@ -309,7 +268,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `visit_ListComp`, `visit_SetComp` and `visit_GeneratorExp`.
     fn comprehension(
         &mut self,
         open: &str,
@@ -323,7 +281,6 @@ impl<'src> Unparser<'src> {
         self.write(close);
     }
 
-    /// `visit_DictComp`.
     fn dict_comp(&mut self, node: &ExprDictComp) {
         self.write("{");
         if let Some(key) = &node.key {
@@ -335,7 +292,6 @@ impl<'src> Unparser<'src> {
         self.write("}");
     }
 
-    /// `visit_Yield`.
     fn yield_exp(&mut self, node: &ExprYield, precedence: u8) {
         self.delimited(precedence > YIELD, |this| {
             this.write("yield");
@@ -346,7 +302,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_Compare`.
     fn compare(&mut self, node: &ExprCompare, precedence: u8) {
         self.delimited(precedence > CMP, |this| {
             let Some((left, comparators)) = node.operands.split_first() else {
@@ -362,7 +317,6 @@ impl<'src> Unparser<'src> {
         });
     }
 
-    /// `visit_Call`.
     fn call(&mut self, node: &ExprCall) {
         self.expr(&node.func, ATOM);
         self.write("(");
@@ -390,7 +344,6 @@ impl<'src> Unparser<'src> {
         self.write(")");
     }
 
-    /// `visit_JoinedStr` for an f-string.
     fn fstring(&mut self, node: &ExprFString) {
         let mut parts = Vec::new();
         for part in &node.value {
@@ -406,8 +359,6 @@ impl<'src> Unparser<'src> {
         self.joined_str("f", &parts);
     }
 
-    /// A t-string. Python 3.13 cannot parse t-strings, so there is no oracle; they
-    /// are rendered with the f-string algorithm and a `t` prefix.
     fn tstring(&mut self, node: &ExprTString) {
         let mut parts = Vec::new();
         for tstring in &node.value {
@@ -416,10 +367,7 @@ impl<'src> Unparser<'src> {
         self.joined_str("t", &parts);
     }
 
-    /// `_write_constant` for a `str`.
     fn string_literal(&mut self, node: &ExprStringLiteral) {
-        // CPython sets `kind == "u"` only for a lowercase `u` prefix on
-        // the first part; ruff does not record the prefix's case.
         let lowercase_u = node.value.iter().next().is_some_and(|part| {
             part.flags.prefix().is_unicode()
                 && self.source.as_bytes().get(part.range.start().to_usize()) == Some(&b'u')
@@ -434,14 +382,12 @@ impl<'src> Unparser<'src> {
         self.write(&repr);
     }
 
-    /// `_write_constant` for `bytes`.
     fn bytes_literal(&mut self, node: &ExprBytesLiteral) {
         let bytes: Vec<u8> = node.value.bytes().collect();
         let repr = pyrepr::bytes_repr(&bytes);
         self.write(&repr);
     }
 
-    /// `_write_constant` for a number.
     fn number_literal(&mut self, node: &ExprNumberLiteral) {
         let text = match &node.value {
             Number::Int(int) => pyrepr::int_repr(int),
@@ -451,11 +397,8 @@ impl<'src> Unparser<'src> {
         self.write(&text);
     }
 
-    /// `visit_Attribute`.
     fn attribute(&mut self, node: &ExprAttribute) {
         self.expr(&node.value, ATOM);
-        // `3.__abs__()` is a syntax error. CPython checks
-        // `isinstance(value, int)`, which includes `True`/`False`.
         if matches!(
             &*node.value,
             Expr::NumberLiteral(number) if matches!(number.value, Number::Int(_))
@@ -467,7 +410,6 @@ impl<'src> Unparser<'src> {
         self.write(node.attr.as_str());
     }
 
-    /// `visit_Subscript`.
     fn subscript(&mut self, node: &ExprSubscript) {
         self.expr(&node.value, ATOM);
         self.write("[");
@@ -481,14 +423,12 @@ impl<'src> Unparser<'src> {
         self.write("]");
     }
 
-    /// `visit_Tuple`.
     fn tuple(&mut self, node: &ExprTuple, precedence: u8) {
         self.delimited(node.elts.is_empty() || precedence > TUPLE, |this| {
             this.items_view(&node.elts);
         });
     }
 
-    /// `visit_Slice`.
     fn slice(&mut self, node: &ExprSlice) {
         if let Some(lower) = &node.lower {
             self.expr(lower, TEST);
@@ -503,8 +443,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// The literal's value as codepoints with lone surrogates restored, if
-    /// ruff replaced any with U+FFFD; `None` when the plain value is exact.
     fn surrogate_aware_value(&self, node: &ExprStringLiteral) -> Option<Vec<u32>> {
         if !node.value.to_str().contains('\u{FFFD}') {
             return None;
@@ -522,7 +460,6 @@ impl<'src> Unparser<'src> {
         Some(codepoints)
     }
 
-    /// `visit_comprehension` for each generator.
     fn comprehensions(&mut self, generators: &[Comprehension]) {
         for generator in generators {
             self.write(if generator.is_async {
@@ -540,7 +477,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `visit_arguments`.
     fn arguments(&mut self, parameters: &Parameters) {
         let mut first = true;
         let posonly = parameters.posonlyargs.len();
@@ -578,7 +514,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `visit_arg`, then `=default` if there is one.
     fn parameter_with_default(&mut self, parameter: &ParameterWithDefault) {
         self.arg(&parameter.parameter);
         if let Some(default) = &parameter.default {
@@ -587,7 +522,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `visit_arg`.
     fn arg(&mut self, parameter: &Parameter) {
         self.write(parameter.name.as_str());
         if let Some(annotation) = &parameter.annotation {
@@ -596,7 +530,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `visit_JoinedStr`, with `prefix` written first.
     fn joined_str(&mut self, prefix: &str, values: &[FPart<'_>]) {
         self.write(prefix);
         let fstring_parts: Vec<(String, bool)> = values
@@ -617,7 +550,6 @@ impl<'src> Unparser<'src> {
         self.write(&quote);
     }
 
-    /// `_write_fstring_inner` over a `JoinedStr`'s values.
     fn fstring_inner(&mut self, values: &[FPart<'_>], is_format_spec: bool) {
         for value in values {
             match value {
@@ -631,7 +563,6 @@ impl<'src> Unparser<'src> {
         }
     }
 
-    /// `_write_fstring_inner` for a `Constant`.
     fn fstring_constant(&mut self, text: &str, is_format_spec: bool) {
         let doubled = text.replace('{', "{{").replace('}', "}}");
         let escaped = if is_format_spec {
@@ -646,7 +577,6 @@ impl<'src> Unparser<'src> {
         self.write(&escaped);
     }
 
-    /// `visit_FormattedValue`.
     fn formatted_value(
         &mut self,
         expr: &Expr,
@@ -672,11 +602,8 @@ impl<'src> Unparser<'src> {
     }
 }
 
-/// The quote types still usable, and the parts to write between them.
 type QuotedParts = (Vec<String>, Vec<String>);
 
-/// `visit_JoinedStr`'s first pass: the usable quote types and the escaped parts, or
-/// `None` when a constant leaves no quote usable and the repr fallback applies.
 fn quoted_parts(fstring_parts: &[(String, bool)]) -> Option<QuotedParts> {
     let mut new_fstring_parts: Vec<String> = Vec::new();
     let mut quote_types: Vec<String> = ALL_QUOTES.iter().copied().map(String::from).collect();
@@ -709,13 +636,11 @@ fn quoted_parts(fstring_parts: &[(String, bool)]) -> Option<QuotedParts> {
     Some((quote_types, new_fstring_parts))
 }
 
-/// `visit_JoinedStr`'s fallback: every constant written as its `repr` body.
 fn repr_parts(fstring_parts: &[(String, bool)]) -> Vec<String> {
     fstring_parts
         .iter()
         .map(|(value, is_constant)| {
             if *is_constant {
-                // `repr('"' + value)` always uses single quotes; strip `'"` and `'`.
                 let repr = pyrepr::str_repr(&format!("\"{value}"));
                 repr.strip_prefix("'\"")
                     .and_then(|body| body.strip_suffix('\''))
@@ -728,7 +653,6 @@ fn repr_parts(fstring_parts: &[(String, bool)]) -> Vec<String> {
         .collect()
 }
 
-/// `quote_types[0]`.
 #[expect(
     clippy::indexing_slicing,
     reason = "CPython's `quote_types[0]` raises IndexError when no quote is left; this panics the same way"
@@ -738,8 +662,6 @@ fn first_quote(quote_types: &[String]) -> &str {
 }
 
 impl<'expr> FPart<'expr> {
-    /// Append a string constant, merging with a preceding constant like `CPython`'s
-    /// parser does; empty constants are dropped.
     fn push_constant(parts: &mut Vec<Self>, text: &str) {
         if text.is_empty() {
             return;
@@ -751,7 +673,6 @@ impl<'expr> FPart<'expr> {
         }
     }
 
-    /// The `JoinedStr` values an f-string's (or format spec's) elements become.
     fn push_elements(parts: &mut Vec<Self>, elements: &'expr InterpolatedStringElements) {
         for element in elements {
             match element {
@@ -765,8 +686,6 @@ impl<'expr> FPart<'expr> {
         }
     }
 
-    /// The `FormattedValue` (preceded by its debug text, if any) an interpolation
-    /// becomes.
     fn push_interpolation(parts: &mut Vec<Self>, interpolation: &'expr InterpolatedElement) {
         let mut conversion = match interpolation.conversion {
             ConversionFlag::None => None,
@@ -775,8 +694,6 @@ impl<'expr> FPart<'expr> {
             ConversionFlag::Repr => Some('r'),
         };
         if let Some(debug_text) = &interpolation.debug_text {
-            // `f"{x=}"` becomes `Constant("x=")` followed by the value,
-            // converted with `!r` unless a conversion or spec is given.
             Self::push_constant(parts, debug_text.as_str());
             if conversion.is_none() && interpolation.format_spec.is_none() {
                 conversion = Some('r');
@@ -795,7 +712,6 @@ impl<'expr> FPart<'expr> {
     }
 }
 
-/// `repr`'s opening quote and the text between its quotes.
 fn split_repr(repr: &str) -> Option<(char, &str)> {
     let mut body = repr.chars();
     let first = body.next()?;
@@ -803,7 +719,6 @@ fn split_repr(repr: &str) -> Option<(char, &str)> {
     Some((first, body.as_str()))
 }
 
-/// `_str_literal_helper`: returns the escaped body and the usable quote types.
 fn str_literal_helper(
     string: &str,
     quote_types: &[String],
@@ -836,7 +751,6 @@ fn str_literal_helper(
         }
     }
     if let Some(last) = escaped.chars().last() {
-        // Stable sort: quotes whose character differs from the last one first.
         possible.sort_by_key(|quote| quote.starts_with(last));
         if possible
             .first()
@@ -850,7 +764,6 @@ fn str_literal_helper(
     (escaped, possible)
 }
 
-/// A binary operator's text and precedence.
 const fn binop(operator: Operator) -> (&'static str, u8) {
     match operator {
         Operator::Add => ("+", ARITH),
@@ -869,7 +782,6 @@ const fn binop(operator: Operator) -> (&'static str, u8) {
     }
 }
 
-/// A comparison operator's text.
 const fn cmpop(operator: CmpOp) -> &'static str {
     match operator {
         CmpOp::Eq => "==",

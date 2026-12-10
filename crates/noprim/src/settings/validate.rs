@@ -1,37 +1,23 @@
-//! The slice of pydantic-core (2.46, lax mode) that `Settings.model_validate` runs.
-//!
-//! That is field lookup by alias then by name, the coercions each field type allows,
-//! extra keys, and `str(ValidationError)` byte for byte.
 use super::pyrepr::{PyValue, truncated};
 use crate::model::{Preset, Selector};
 use core::fmt::Write as _;
 
-/// `pydantic.VERSION`, as the error URLs carry it (major.minor).
 const PYDANTIC_DOCS: &str = "https://errors.pydantic.dev/2.13/v/";
 
-/// One step of a validation error's location.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Loc {
-    /// A dict key.
     Key(String),
-    /// A sequence index.
     Index(usize),
 }
 
-/// One line of a `ValidationError`.
 #[derive(Clone, Debug)]
 pub struct LineError {
-    /// Where the bad input sits, outermost first.
     pub loc: Vec<Loc>,
-    /// The human-readable message.
     pub msg: String,
-    /// pydantic's error type, which also names the docs page.
     pub kind: &'static str,
-    /// The offending input.
     pub input: PyValue,
 }
 
-/// `str(ValidationError)` for a model titled `title`.
 #[must_use]
 pub fn render(title: &str, errors: &[LineError]) -> String {
     let count = errors.len();
@@ -67,97 +53,60 @@ pub fn render(title: &str, errors: &[LineError]) -> String {
     out
 }
 
-/// The validator a field's annotation builds.
 #[derive(Clone, Copy, Debug)]
 pub enum Kind {
-    /// `RootModel[tuple[str, ...]]`, and `Selectors` (a tuple of `RootModel[str]`).
     Strings,
-    /// `Selectors | None`.
     OptionalStrings,
-    /// `Preset`, an enum of `core` and `all`.
     Preset,
-    /// `Verdict`, a `RootModel[bool]`.
     Bool,
-    /// `PathOverrides`, a tuple of `PathOverride` models.
     Overrides,
 }
 
-/// Which field of `Settings` or `PathOverride` a value belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// `ignore_names`.
     IgnoreNames,
-    /// `ignore_param_names`.
     IgnoreParamNames,
-    /// `ignore_attribute_names`.
     IgnoreAttributeNames,
-    /// `ignore_inner_classes`.
     IgnoreInnerClasses,
-    /// `allow`.
     Allow,
-    /// `deny`.
     Deny,
-    /// `ignore`.
     Ignore,
-    /// `paths`, `PathOverride`'s own field.
     Paths,
-    /// `exclude`.
     Exclude,
-    /// `preset`.
     Preset,
-    /// `select`.
     Select,
-    /// `extend_select`.
     ExtendSelect,
-    /// `exempt_typer_args`.
     ExemptTyperArgs,
-    /// `extend_root_models`.
     ExtendRootModels,
-    /// `per_path`.
     PerPath,
 }
 
-/// A model field: its name, validator and description.
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
-    /// Which field this is.
     pub key: Key,
-    /// The field name, spelled with underscores.
     pub name: &'static str,
-    /// The validator its annotation builds.
     pub kind: Kind,
-    /// Whether the input must carry it.
     pub required: bool,
-    /// Its `Field(description=...)`.
     pub description: &'static str,
 }
 
 impl Field {
-    /// `_alias`: the key spelled with dashes.
     #[must_use]
     pub fn alias(&self) -> String {
         self.name.replace('_', "-")
     }
 }
 
-/// A validated field value.
 #[derive(Clone, Debug)]
 pub enum Value {
-    /// A tuple of strings.
     Strings(Vec<String>),
-    /// A tuple of strings, or `None`.
     OptionalStrings(Option<Vec<String>>),
-    /// A `Preset` member.
     Preset(Preset),
-    /// A boolean.
     Bool(bool),
-    /// The validated fields of each `PathOverride`.
     Overrides(Vec<Vec<(Key, Self)>>),
-    /// Not given; the caller applies the default.
     Default,
 }
 
-/// The name globs `Settings` and `PathOverride` share.
 pub const NAME_KEYS: [Field; 4] = [
     Field {
         key: Key::IgnoreNames,
@@ -189,7 +138,6 @@ pub const NAME_KEYS: [Field; 4] = [
     },
 ];
 
-/// The deny-list and rule adjustments `Settings` and `PathOverride` share.
 pub const SHARED_KEYS: [Field; 3] = [
     Field {
         key: Key::Allow,
@@ -214,7 +162,6 @@ pub const SHARED_KEYS: [Field; 3] = [
     },
 ];
 
-/// `PathOverride`'s own fields.
 pub const OVERRIDE_KEYS: [Field; 1] = [Field {
     key: Key::Paths,
     name: "paths",
@@ -223,7 +170,6 @@ pub const OVERRIDE_KEYS: [Field; 1] = [Field {
     description: "Globs the entry applies to. Gitignore syntax.",
 }];
 
-/// `Settings`' own fields.
 pub const SETTINGS_KEYS: [Field; 7] = [
     Field {
         key: Key::Exclude,
@@ -276,7 +222,6 @@ pub const SETTINGS_KEYS: [Field; 7] = [
     },
 ];
 
-/// `Settings`' fields in declaration order.
 pub fn settings_fields() -> impl Iterator<Item = &'static Field> {
     NAME_KEYS
         .iter()
@@ -284,7 +229,6 @@ pub fn settings_fields() -> impl Iterator<Item = &'static Field> {
         .chain(SETTINGS_KEYS.iter())
 }
 
-/// `PathOverride`'s fields in declaration order.
 pub fn override_fields() -> impl Iterator<Item = &'static Field> {
     NAME_KEYS
         .iter()
@@ -292,17 +236,12 @@ pub fn override_fields() -> impl Iterator<Item = &'static Field> {
         .chain(OVERRIDE_KEYS.iter())
 }
 
-/// `loc` extended by one more step.
 fn child(loc: &[Loc], item: Loc) -> Vec<Loc> {
     let mut out = loc.to_vec();
     out.push(item);
     out
 }
 
-/// A model with `extra="forbid"` and `populate_by_name=True`: each field is looked up
-/// by alias, then by name; whatever input key no field consumed is an extra.
-///
-/// `entries` are the items of `input`, the dict being validated.
 pub fn model<'field, Fields>(
     fields: Fields,
     input: &PyValue,
@@ -361,7 +300,6 @@ where
     out
 }
 
-/// Records an error at `loc` and stands in the default.
 fn rejected(
     value: &PyValue,
     loc: &[Loc],
@@ -406,7 +344,6 @@ fn field_value(kind: Kind, value: &PyValue, loc: &[Loc], errors: &mut Vec<LineEr
     }
 }
 
-/// `PathOverrides`: a tuple of `PathOverride` models.
 fn overrides(value: &PyValue, loc: &[Loc], errors: &mut Vec<LineError>) -> Value {
     let Some(items) = sequence(value, loc, errors) else {
         return Value::Default;
@@ -428,7 +365,6 @@ fn overrides(value: &PyValue, loc: &[Loc], errors: &mut Vec<LineError>) -> Value
     Value::Overrides(out)
 }
 
-/// Lax `tuple`: a list or tuple (TOML and Typer offer nothing else that qualifies).
 fn sequence<'value>(
     value: &'value PyValue,
     loc: &[Loc],
@@ -446,7 +382,6 @@ fn sequence<'value>(
     None
 }
 
-/// A string as `str` validation accepts it: a `str`, or a `Preset` (a `str` enum).
 fn as_string(value: &PyValue) -> Option<String> {
     match value {
         PyValue::Str(text) => Some(text.clone()),
@@ -501,7 +436,6 @@ const PARSING: (&str, &str) = (
 );
 const NOT_BOOL: (&str, &str) = ("Input should be a valid boolean", "bool_type");
 
-/// Lax `bool`.
 fn boolean(value: &PyValue) -> Result<bool, (&'static str, &'static str)> {
     match value {
         PyValue::Bool(verdict) => Ok(*verdict),
@@ -528,8 +462,6 @@ fn boolean(value: &PyValue) -> Result<bool, (&'static str, &'static str)> {
     }
 }
 
-/// Lax `bool` of a `float`: exactly 0 or 1, else a parsing error for an integral value
-/// that fits an `i64`, else a type error.
 fn float_boolean(number: f64) -> Result<bool, (&'static str, &'static str)> {
     if number == 0.0 {
         Ok(false)
@@ -542,7 +474,6 @@ fn float_boolean(number: f64) -> Result<bool, (&'static str, &'static str)> {
     }
 }
 
-/// Each name as a `Selector`.
 #[must_use]
 pub fn selectors(names: &[String]) -> Vec<Selector> {
     names.iter().cloned().map(Selector).collect()

@@ -1,9 +1,3 @@
-//! What `CPython` 3.13 would do or print for the path operations `check` performs.
-//!
-//! Covers the handful of `pathlib`, `os.path` and pydantic operations `check` and
-//! `baseline` perform: error strings byte for byte, and the lexical path arithmetic
-//! (`absolute`, `parent`, `parents`, `resolve`, `relpath`) whose results end up printed
-//! or compared.
 use crate::paths::pure_path;
 use core::fmt::Write as _;
 use core::mem;
@@ -13,13 +7,11 @@ use std::fs::{create_dir, read_link, symlink_metadata, write as write_file};
 use std::io::{Error as IoError, ErrorKind};
 use std::path::{Component, Path, PathBuf};
 
-/// `str(path)`.
 #[must_use]
 pub fn display(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
-/// `repr(text)` for a `str`.
 #[must_use]
 pub fn py_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
@@ -36,7 +28,6 @@ pub fn py_repr(text: &str) -> String {
     out
 }
 
-/// One character of `repr`'s body, escaped the way `repr` escapes it.
 fn push_escaped(out: &mut String, character: char, quote: char) {
     let code = u32::from(character);
     match character {
@@ -56,9 +47,6 @@ fn push_escaped(out: &mut String, character: char, quote: char) {
     }
 }
 
-/// `str.isprintable()` for a non-ASCII character: false for the categories `CPython`
-/// escapes (Cc, Cf, Co, Cs, Zl, Zp, Zs and noncharacters). Unassigned code points
-/// (Cn) are not tracked beyond the noncharacters.
 fn is_printable(character: char) -> bool {
     let code = u32::from(character);
     let escaped = matches!(
@@ -94,8 +82,6 @@ fn is_printable(character: char) -> bool {
     !escaped
 }
 
-/// `str(OSError)` for an error raised by an `os` call on `path`:
-/// `[Errno 13] Permission denied: 'path'`.
 #[must_use]
 pub fn os_error(error: &IoError, path: &Path) -> String {
     error.raw_os_error().map_or_else(
@@ -109,7 +95,6 @@ pub fn os_error(error: &IoError, path: &Path) -> String {
     )
 }
 
-/// `str(ValidationError)` for `ExistingDirectory(path)` when `path` is not a directory.
 #[must_use]
 pub fn not_a_directory(path: &Path) -> String {
     let shown = display(path);
@@ -121,13 +106,10 @@ pub fn not_a_directory(path: &Path) -> String {
     )
 }
 
-/// pydantic-core shortens an input repr over 50 bytes to its first 25 and last 24
-/// bytes, each rounded inwards to a character boundary.
 fn truncated(repr: &str) -> String {
     if repr.len() <= 50 {
         return repr.to_owned();
     }
-    // The characters that end at or before byte 25.
     let mut head_end = 0_usize;
     let head: String = repr
         .chars()
@@ -136,7 +118,6 @@ fn truncated(repr: &str) -> String {
             head_end <= 25
         })
         .collect();
-    // The characters that start at or after byte `len - 24`.
     let tail_start = repr.len().strict_sub(24);
     let tail: String = repr
         .char_indices()
@@ -146,11 +127,6 @@ fn truncated(repr: &str) -> String {
     format!("{head}...{tail}")
 }
 
-/// `ExistingDirectory(path)`, as a check.
-///
-/// # Errors
-///
-/// What main.py would print when `path` is not a directory.
 pub fn existing_directory(path: &Path) -> Result<(), String> {
     if path.is_dir() {
         Ok(())
@@ -159,13 +135,11 @@ pub fn existing_directory(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `Path.cwd()`, or `/` when the working directory is gone.
 #[must_use]
 pub fn cwd() -> PathBuf {
     current_dir().unwrap_or_else(|_| PathBuf::from("/"))
 }
 
-/// `Path.absolute()`: lexical, so `..` survives.
 #[must_use]
 pub fn absolute(path: &Path) -> PathBuf {
     if path.is_absolute() {
@@ -174,7 +148,6 @@ pub fn absolute(path: &Path) -> PathBuf {
     pure_path(&cwd().join(path))
 }
 
-/// `Path.parent`: `.` for a bare relative name, the path itself for `/` and `.`.
 #[must_use]
 pub fn parent(path: &Path) -> PathBuf {
     match path.parent() {
@@ -190,7 +163,6 @@ pub fn parent(path: &Path) -> PathBuf {
     }
 }
 
-/// `Path.parents`, as a list.
 #[must_use]
 pub fn parents(path: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
@@ -205,7 +177,6 @@ pub fn parents(path: &Path) -> Vec<PathBuf> {
     }
 }
 
-/// `Path.name`: the last component as spelled, `..` included.
 #[must_use]
 pub fn name(path: &Path) -> String {
     match path.components().next_back() {
@@ -215,7 +186,6 @@ pub fn name(path: &Path) -> String {
     }
 }
 
-/// `Path.suffix == ".py"`: a name ending in `.py` with something before the dot.
 #[must_use]
 pub fn is_python_source(path: &Path) -> bool {
     let name = name(path);
@@ -223,7 +193,6 @@ pub fn is_python_source(path: &Path) -> bool {
         .is_some_and(|(stem, extension)| !stem.is_empty() && extension == "py")
 }
 
-/// `Path.as_posix()` of a relative path: `.` when empty.
 #[must_use]
 pub fn as_posix(relative: &Path) -> String {
     let parts: Vec<String> = relative
@@ -244,26 +213,18 @@ pub fn as_posix(relative: &Path) -> String {
     }
 }
 
-/// A part of a path still to visit in [`resolve`].
 enum Part {
-    /// A component to walk into.
     Name(String),
-    /// The end of a symlink's target, after which the link itself is resolved.
     Resolved(String),
 }
 
-/// The state of `os.path.realpath`'s walk.
 struct Realpath {
-    /// The path resolved so far.
     resolved: String,
-    /// A stack of the parts still to visit, last first.
     rest: Vec<Part>,
-    /// Links already met: what they resolved to, or `None` while being resolved.
     seen: BTreeMap<String, Option<String>>,
 }
 
 impl Realpath {
-    /// Queues the `/`-separated parts of `spelled`, first on top.
     fn push_parts(&mut self, spelled: &str) {
         self.rest.extend(
             spelled
@@ -273,7 +234,6 @@ impl Realpath {
         );
     }
 
-    /// Visits every queued part and returns the resolved path.
     fn run(mut self) -> String {
         while let Some(part) = self.rest.pop() {
             match part {
@@ -287,7 +247,6 @@ impl Realpath {
         self.resolved
     }
 
-    /// Steps into one component.
     fn visit(&mut self, component: &str) {
         if component.is_empty() || component == "." {
             return;
@@ -308,7 +267,6 @@ impl Realpath {
         self.follow(candidate);
     }
 
-    /// Records `candidate`, or queues its target when it is a symlink.
     fn follow(&mut self, candidate: String) {
         let is_link =
             symlink_metadata(&candidate).is_ok_and(|metadata| metadata.file_type().is_symlink());
@@ -317,7 +275,6 @@ impl Realpath {
             return;
         }
         if let Some(known) = self.seen.get(&candidate) {
-            // `None` is a symlink loop: left unresolved.
             self.resolved = known.clone().unwrap_or(candidate);
             return;
         }
@@ -335,7 +292,6 @@ impl Realpath {
     }
 }
 
-/// `os.path.realpath(path, strict=False)`, which `Path.resolve()` is.
 #[must_use]
 pub fn resolve(path: &Path) -> PathBuf {
     let spelled = path.to_string_lossy().into_owned();
@@ -353,7 +309,6 @@ pub fn resolve(path: &Path) -> PathBuf {
     PathBuf::from(walk.run())
 }
 
-/// The non-empty `/`-separated parts of `path`.
 fn path_parts(path: &Path) -> Vec<String> {
     display(path)
         .split('/')
@@ -362,7 +317,6 @@ fn path_parts(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// `os.path.relpath(path, start)` for two absolute, normalised paths, as posix.
 #[must_use]
 pub fn relpath(path: &Path, start: &Path) -> String {
     let target_parts = path_parts(path);
@@ -381,11 +335,6 @@ pub fn relpath(path: &Path, start: &Path) -> String {
     }
 }
 
-/// `Path.mkdir(parents=True, exist_ok=True)`.
-///
-/// # Errors
-///
-/// `str(OSError)` for the directory that could not be created.
 #[expect(
     clippy::create_dir,
     reason = "pathlib creates one level at a time, and the error names the level that failed"
@@ -412,16 +361,10 @@ pub fn mkdir_parents(path: &Path) -> Result<(), String> {
     }
 }
 
-/// `Path.write_text(text)`.
-///
-/// # Errors
-///
-/// `str(OSError)` when the file cannot be written.
 pub fn write_text(path: &Path, text: &str) -> Result<(), String> {
     write_file(path, text).map_err(|error| os_error(&error, path))
 }
 
-/// `str.splitlines()`.
 #[must_use]
 pub fn splitlines(text: &str) -> Vec<String> {
     let mut lines = Vec::new();
@@ -473,7 +416,6 @@ mod tests {
         );
     }
 
-    // Golden strings from pydantic 2.13.4 under CPython 3.13.
     #[test]
     fn validation_error_reads_like_pydantic() {
         assert_eq!(

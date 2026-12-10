@@ -272,7 +272,7 @@ Always run tasks through moon, never the tool directly: `moon run :test`, not `p
 | `moon run noprim-rs:test` | cargo test, for the Rust port |
 | `moon run noprim-rs:lint` | cargo clippy with warnings denied |
 | `moon run noprim-rs:doc` | cargo doc with warnings denied, so the rustdoc lints run |
-| `moon run root:rust-policy` | fails if a crate under `crates/` lacks `[lints] workspace = true` |
+| `moon run root:rust-policy` | fails if a crate under `crates/` lacks `[lints] workspace = true`, or if a Rust file has a comment |
 | `moon run noprim-rs:format-check` | cargo fmt --check |
 | `moon run noprim-rs:parity` | both CLIs over every scenario in `parity/`, diffed |
 | `moon run noprim-rs:parity-corpus` | both CLIs over every installed package, diffed |
@@ -325,7 +325,7 @@ follows. The venv's `noprim` is the Rust binary too — uv rebuilds it when a fi
 Windows has no wheel: the port reproduces POSIX `pathlib`, and has no `WindowsPath`
 behaviour to match yet.
 
-Each Rust module names the Python module it mirrors. Where Python output comes from a
+Each Rust module is named after the Python module it mirrors, where one exists. Where Python output comes from a
 library — `ast.unparse`, CPython's parser and its `SyntaxWarning`s, pydantic's
 validation errors, `pathspec`, Typer's rich panels — the port reimplements it, and
 fixtures generated from the Python side pin it. The generators sit beside the fixtures;
@@ -342,6 +342,11 @@ rustc, rustdoc and clippy group is denied, `restriction` included, and every cra
 it through `[lints] workspace = true`. Fix the code rather than silencing a lint; where one
 truly cannot be met, put the narrowest `#[expect(clippy::x, reason = "...")]` on the item
 (`allow` is itself denied). Generated files are fixed in their generator.
+
+**Rust code has no comments, doc comments included.** If code needs one to be understood,
+fix the code; the `reason` of an `#[expect]` is the only prose allowed. `missing_docs` and
+its clippy and rustdoc kin are therefore off, and `root:rust-policy` runs
+`ci-support/check_no_comments.py`, which fails on any comment under `crates/`.
 
 `parity/run.py` is the acceptance test: it runs both CLIs in twin temp trees and diffs
 everything. The Python CLI processes files in hash-random order, so the harness sorts

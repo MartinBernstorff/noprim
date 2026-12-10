@@ -54,12 +54,14 @@ tasks:
       - 'tach.toml'
 
   # Every crate must inherit the workspace lint policy; one that does not would build
-  # under rustc's and clippy's defaults without anything failing.
+  # under rustc's and clippy's defaults without anything failing. Rust code has no comments.
   rust-policy:
-    script: 'scripts/check-policy.sh'
+    script: 'scripts/check-policy.sh && uv run python ci-support/check_no_comments.py'
     inputs:
       - 'scripts/check-policy.sh'
+      - 'ci-support/check_no_comments.py'
       - 'crates/*/Cargo.toml'
+      - 'crates/**/*.rs'
 
   actionlint:
     script: 'uv run actionlint'

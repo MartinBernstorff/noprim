@@ -1,12 +1,3 @@
-//! An interpreter for `CPython`'s PEG grammar (`grammar.rs`).
-//!
-//! It mirrors the semantics of the C code `pegen` generates: lazy token fetching, the
-//! memoization and left-recursion scheme, cuts, forced tokens, `invalid_*` alternatives
-//! guarded by `call_invalid_rules`, and actions whose NULL result fails the whole rule.
-//!
-//! It answers two questions ruff cannot: does `CPython` accept this, and if not, which
-//! error does it raise and where. `run` is `_PyPegen_run_parser`.
-
 use core::hash::{BuildHasherDefault, Hasher};
 #[expect(
     clippy::disallowed_types,
@@ -27,154 +18,91 @@ use super::grammar::{FILE_RULE, KEYWORDS, RULES};
 use super::tokenizer::{Kind, Token};
 use super::warnings::SyntaxWarning;
 
-/// How a rule's results are remembered, as `pegen` decides it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuleKind {
-    /// Neither memoized nor left-recursive: results go in the per-pass cache.
     Plain,
-    /// Marked `(memo)` in the grammar.
     Memo,
-    /// Left-recursive, but not the leader of its cycle.
     LeftRecursive,
-    /// The leader of a left-recursive cycle, which grows its seed.
     Leader,
 }
 
-/// A grammar rule.
 #[derive(Clone, Copy, Debug)]
 pub struct Rule {
-    /// The rule's name in `python.gram`.
     pub name: &'static str,
-    /// How its results are remembered.
     pub kind: RuleKind,
-    /// Its alternatives.
     pub rhs: Rhs,
 }
 
-/// A rule's right-hand side, or a parenthesised group.
 #[derive(Clone, Copy, Debug)]
 pub struct Rhs {
-    /// Whether an action uses `EXTRA`, so the first token is fetched up front.
     pub extra: bool,
-    /// The alternatives, tried in order.
     pub alts: &'static [Alt],
 }
 
-/// One alternative of a right-hand side.
 #[derive(Clone, Copy, Debug)]
 pub struct Alt {
-    /// The items to match in order.
     pub items: &'static [Item],
-    /// Index into `ACTIONS` of the action run on a match.
     pub action: Option<usize>,
-    /// Whether it is an `invalid_*` alternative, only tried on the second pass.
     pub invalid: bool,
 }
 
-/// One item of an alternative, optionally named for the action.
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
-    /// The name the action refers to the item's value by.
     pub name: Option<&'static str>,
-    /// What the item matches.
     pub expr: Expr,
 }
 
-/// What an item matches.
 #[derive(Clone, Copy, Debug)]
 pub enum Expr {
-    /// Another rule, by index into `RULES`.
     Rule(usize),
-    /// A token of a type.
     Tok(TokType),
-    /// A hard keyword.
     Keyword(&'static str),
-    /// A soft keyword.
     Soft(&'static str),
-    /// An operator.
     Operator(&'static str),
-    /// A parenthesised group.
     Group(&'static Rhs),
-    /// `[e]` or `e?`.
     Opt(&'static Self),
-    /// `e*`.
     Star(&'static Self),
-    /// `e+`.
     Plus(&'static Self),
-    /// `s.e+`: separator, then element.
     Gather(&'static Self, &'static Self),
-    /// `&e`.
     Pos(&'static Self),
-    /// `!e`.
     Neg(&'static Self),
-    /// `&&e`, with the text shown in its error message.
     Forced(&'static Self, &'static str),
-    /// `~`.
     Cut,
 }
 
-/// A token type the grammar names.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TokType {
-    /// `NAME`.
     Name,
-    /// `NUMBER`.
     Number,
-    /// `STRING`.
     String,
-    /// `FSTRING_START`.
     FstringStart,
-    /// `FSTRING_MIDDLE`.
     FstringMiddle,
-    /// `FSTRING_END`.
     FstringEnd,
-    /// `NEWLINE`.
     Newline,
-    /// `INDENT`.
     Indent,
-    /// `DEDENT`.
     Dedent,
-    /// `ENDMARKER`.
     Endmarker,
-    /// `TYPE_COMMENT`, which this tokenizer never produces.
     TypeComment,
-    /// `SOFT_KEYWORD`.
     SoftKeyword,
 }
 
-/// Soft keywords as `_PyPegen_soft_keyword_token` knows them.
 const SOFT_KEYWORDS: &[&str] = &["_", "case", "match", "type"];
 
-/// A parser token's type: what the grammar's leaves compare against.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Terminal {
-    /// A name that is not a hard keyword.
     Name,
-    /// A hard keyword.
     Keyword(&'static str),
-    /// A number.
     Number,
-    /// A string literal.
     String,
-    /// The start of an f-string.
     FstringStart,
-    /// Literal text inside an f-string.
     FstringMiddle,
-    /// The end of an f-string.
     FstringEnd,
-    /// A logical line's end.
     Newline,
-    /// An indent.
     Indent,
-    /// A dedent.
     Dedent,
-    /// The end of input.
     Endmarker,
-    /// A known operator.
     Operator(&'static str),
-    /// An operator the grammar does not know.
     UnknownOp,
-    /// The token the tokenizer failed on.
     Error,
 }
 
@@ -213,86 +141,60 @@ fn terminal_of(token: &Token, buf: &[u8]) -> Terminal {
     }
 }
 
-/// Byte positions as `CPython`'s AST nodes record them.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Pos {
-    /// First line, 1-based.
     pub lineno: i64,
-    /// Byte column on the first line.
     pub col: i64,
-    /// Last line, 1-based.
     pub end_lineno: i64,
-    /// Byte column just past the end on the last line.
     pub end_col: i64,
 }
 
-/// An AST node an action built.
 #[derive(Debug)]
 pub struct Node {
-    /// The node's class, such as `Name`.
     pub kind: &'static str,
-    /// Its constructor arguments.
     pub args: Vec<Value>,
-    /// Its position, when it has one.
     pub pos: Option<Pos>,
 }
 
-/// A semantic value: what a C rule function or action would return.
 #[derive(Clone, Debug)]
 pub enum Value {
-    /// `NULL`.
     Null,
-    /// A C integer.
     Int(i64),
-    /// A string.
     Str(Rc<str>),
-    /// A token, by index.
     Tok(usize),
-    /// An AST node.
     Node(Rc<Node>),
-    /// An `asdl_seq`.
     #[expect(
         clippy::rc_buffer,
         reason = "actions build sequences as Vecs; `Rc<[Value]>` would copy each one"
     )]
     Seq(Rc<Vec<Self>>),
-    /// A C identifier such as `Load`, `Py_None` or `STAR_TARGETS`.
     Ident(&'static str),
-    /// `EXTRA`: the position of the alternative being matched.
     Extra(Pos),
 }
 
 impl Value {
-    /// Whether this is `NULL`.
     #[must_use]
     pub const fn is_null(&self) -> bool {
         matches!(self, Self::Null)
     }
 
-    /// A node value.
     #[must_use]
     pub fn node(kind: &'static str, args: Vec<Self>, pos: Option<Pos>) -> Self {
         Self::Node(Rc::new(Node { kind, args, pos }))
     }
 }
 
-/// `NULL` fails a rule, so it becomes `None`.
 fn non_null(value: Value) -> Option<Value> {
     if value.is_null() { None } else { Some(value) }
 }
 
-/// The `SyntaxError` the parser has raised, and whether the tokenizer raised it.
 #[derive(Clone, Debug)]
 pub struct Raised {
-    /// The error.
     pub failure: SyntaxFailure,
-    /// Whether the tokenizer raised it.
     pub from_tokenizer: bool,
-    /// Not a `SyntaxError` (`MemoryError` on a too deep parse): no specialised handling.
     pub fatal: bool,
 }
 
-/// `FxHash`: the memo tables are hot and their keys are small integers.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct FxHasher(u64);
 
@@ -320,62 +222,40 @@ impl Hasher for FxHasher {
     }
 }
 
-/// A hash map keyed through [`FxHasher`].
 #[expect(
     clippy::disallowed_types,
     reason = "the memo tables are only probed and cleared, never iterated, and are the parser's hot path"
 )]
 pub type FxMap<K, T> = HashMap<K, T, BuildHasherDefault<FxHasher>>;
 
-/// A memo key: rule index and token position.
 pub type MemoKey = (u32, u32);
-/// A cache key: rule index, token position and the two flags a rule's result depends on.
 pub type CacheKey = (u32, u32, bool, bool);
-/// A remembered result and the position after it.
 pub type Memoized = (Option<Value>, usize);
 
-/// The low 32 bits of a position, which is what the memo tables key on.
 const fn key_part(value: usize) -> u32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();
     u32::from_le_bytes([first, second, third, fourth])
 }
 
-/// A line number as the C code receives it: an `(unsigned int)` cast, keeping the low
-/// 32 bits.
 const fn line_u32(value: i64) -> u32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();
     u32::from_le_bytes([first, second, third, fourth])
 }
 
-/// The parser's state, mirroring `struct Parser` in `pegen.h`.
 #[derive(Debug)]
 pub struct Parser<'ctx> {
-    /// The tokens and warning policy.
     pub ctx: &'ctx Ctx<'ctx>,
-    /// Each token's terminal, precomputed.
     pub types: Vec<Terminal>,
-    /// The next token to match.
     pub mark: usize,
-    /// How many tokens have been fetched.
     pub fill: usize,
-    /// The error raised, if any; once set, every rule fails.
     pub error: Option<Raised>,
-    /// Whether `invalid_*` alternatives are tried (the second pass).
     pub call_invalid_rules: bool,
-    /// Whether `from __future__ import barry_as_FLUFL` is in effect.
     pub barry: bool,
-    /// The token an error is reported at instead of the last one fetched.
     pub known_err_token: Option<usize>,
-    /// Warnings in the order `CPython` raises them; tokenizer warnings are raised as
-    /// their token is fetched, string warnings as the first pass decodes literals.
     pub warnings: Vec<SyntaxWarning>,
-    /// The next tokenizer warning to raise.
     pub next_tokenizer_warning: usize,
-    /// Results of memoized and left-recursive rules.
     pub memo: FxMap<MemoKey, Memoized>,
-    /// Results of the other rules.
     pub cache: FxMap<CacheKey, Memoized>,
-    /// Recursion depth.
     pub level: usize,
 }
 
@@ -387,7 +267,6 @@ enum AltOutcome {
     Matched(Option<Value>),
 }
 
-/// How a failed alternative ends: a cut fails the whole rule.
 const fn stopped(cut: bool) -> AltOutcome {
     if cut {
         AltOutcome::Cut
@@ -397,7 +276,6 @@ const fn stopped(cut: bool) -> AltOutcome {
 }
 
 impl<'ctx> Parser<'ctx> {
-    /// A parser at the start of `ctx`'s tokens.
     #[must_use]
     pub fn new(ctx: &'ctx Ctx<'ctx>) -> Self {
         let buf = &ctx.toks.buf;
@@ -424,19 +302,16 @@ impl<'ctx> Parser<'ctx> {
         }
     }
 
-    /// `p->error_indicator`: set exactly when an error has been raised.
     #[must_use]
     pub const fn failed(&self) -> bool {
         self.error.is_some()
     }
 
-    /// The token at `index`, or the last one past the end.
     #[must_use]
     pub fn token(&self, index: usize) -> &Token {
         self.ctx.toks.token(index)
     }
 
-    /// The terminal at `index`, or the last one past the end.
     #[must_use]
     pub fn terminal(&self, index: usize) -> Terminal {
         self.types
@@ -446,13 +321,11 @@ impl<'ctx> Parser<'ctx> {
             .unwrap_or(Terminal::Endmarker)
     }
 
-    /// The source bytes of the token at `index`.
     #[must_use]
     pub fn text(&self, index: usize) -> &[u8] {
         self.token(index).text(&self.ctx.toks.buf)
     }
 
-    /// `_PyPegen_fill_token` when `mark == fill`; false once an error is set.
     pub fn fill_token(&mut self) -> bool {
         if self.mark != self.fill {
             return true;
@@ -470,7 +343,6 @@ impl<'ctx> Parser<'ctx> {
         true
     }
 
-    /// Emit the warnings raised while lexing the tokens before index `upto`.
     fn flush_tokenizer_warnings(&mut self, upto: usize) {
         let pending = &self.ctx.toks.warnings;
         while let Some((index, warning)) = pending.get(self.next_tokenizer_warning) {
@@ -482,7 +354,6 @@ impl<'ctx> Parser<'ctx> {
         }
     }
 
-    /// Record an error unless one is already set (`_PyPegen_raise_error*` bail out).
     pub fn raise_raw(&mut self, failure: SyntaxFailure, from_tokenizer: bool) {
         if self.error.is_none() {
             self.error = Some(Raised {
@@ -493,8 +364,6 @@ impl<'ctx> Parser<'ctx> {
         }
     }
 
-    /// The failure `RAISE_ERROR_KNOWN_LOCATION` reports at a byte column already
-    /// adjusted by +1.
     fn failure_at(&self, lineno: i64, byte_col: i64, msg: String) -> SyntaxFailure {
         let current = self.token(self.fill.saturating_sub(1)).end_lineno;
         let line = line_u32(lineno);
@@ -502,13 +371,11 @@ impl<'ctx> Parser<'ctx> {
         SyntaxFailure::new(line, column, msg)
     }
 
-    /// `RAISE_ERROR_KNOWN_LOCATION` with a byte column already adjusted by +1.
     pub fn raise_at(&mut self, lineno: i64, byte_col: i64, msg: String) {
         let failure = self.failure_at(lineno, byte_col, msg);
         self.raise_raw(failure, false);
     }
 
-    /// The failure `_PyPegen_raise_error` reports once its token is fetched.
     fn last_token_failure(&self, use_mark: bool, msg: String) -> SyntaxFailure {
         if self.fill == 0 {
             return self.failure_at(0, 0, msg);
@@ -523,7 +390,6 @@ impl<'ctx> Parser<'ctx> {
         self.ctx.at_last_token(index, msg)
     }
 
-    /// `_PyPegen_raise_error`: on the next token (`use_mark`) or the last one fetched.
     pub fn raise_error(&mut self, use_mark: bool, msg: String) {
         if self.failed() {
             return;
@@ -535,7 +401,6 @@ impl<'ctx> Parser<'ctx> {
         self.raise_raw(failure, false);
     }
 
-    /// `_PyPegen_expect_token`: the index of the next token when it is a `terminal`.
     fn consume(&mut self, terminal: Terminal) -> Option<usize> {
         if !self.fill_token() {
             return None;
@@ -557,7 +422,6 @@ impl<'ctx> Parser<'ctx> {
         )
     }
 
-    /// The position of the token at `index`.
     #[must_use]
     pub fn tok_pos(&self, index: usize) -> Pos {
         let token = self.token(index);
@@ -637,7 +501,6 @@ impl<'ctx> Parser<'ctx> {
         None
     }
 
-    /// `e*` and `e+`.
     fn repeat(&mut self, inner: &'static Expr, at_least_one: bool) -> Option<Value> {
         let mut items = Vec::new();
         loop {
@@ -657,7 +520,6 @@ impl<'ctx> Parser<'ctx> {
         Some(Value::Seq(Rc::new(items)))
     }
 
-    /// `separator.inner+`.
     fn gather(&mut self, separator: &'static Expr, inner: &'static Expr) -> Option<Value> {
         let first = self.eval(inner)?;
         let mut items = vec![first];
@@ -676,7 +538,6 @@ impl<'ctx> Parser<'ctx> {
         Some(Value::Seq(Rc::new(items)))
     }
 
-    /// `&inner` (`positive`) and `!inner`.
     fn lookahead(&mut self, inner: &'static Expr, positive: bool) -> Option<Value> {
         let start = self.mark;
         let found = self.eval(inner).is_some();
@@ -687,7 +548,6 @@ impl<'ctx> Parser<'ctx> {
         (found == positive).then_some(Value::Null)
     }
 
-    /// `&&inner`.
     fn forced(&mut self, inner: &'static Expr, shown: &str) -> Option<Value> {
         if matches!(inner, Expr::Operator(_) | Expr::Keyword(_)) {
             return self.forced_token(inner, shown);
@@ -702,7 +562,6 @@ impl<'ctx> Parser<'ctx> {
         value
     }
 
-    /// `&&'op'`: `_PyPegen_expect_forced_token`.
     fn forced_token(&mut self, inner: &'static Expr, shown: &str) -> Option<Value> {
         if !self.fill_token() {
             return None;
@@ -739,8 +598,6 @@ impl<'ctx> Parser<'ctx> {
             TokType::Name => Some(self.name_node(index)),
             TokType::SoftKeyword => {
                 let text = self.text(index);
-                // `_PyPegen_soft_keyword_token` compares with strncmp over the
-                // token's length, so any prefix of a soft keyword matches.
                 SOFT_KEYWORDS
                     .iter()
                     .any(|keyword| keyword.as_bytes().starts_with(text))
@@ -778,7 +635,6 @@ impl<'ctx> Parser<'ctx> {
         false
     }
 
-    /// The rule at `index` in `RULES`, matched at the current position.
     pub fn rule(&mut self, index: usize) -> Option<Value> {
         let result = if self.enter() {
             self.rule_inner(index)
@@ -796,7 +652,6 @@ impl<'ctx> Parser<'ctx> {
         }
         let key = (key_part(index), key_part(self.mark));
         if matches!(rule.kind, RuleKind::Memo | RuleKind::Leader) {
-            // `_PyPegen_is_memoized` fetches a token before looking.
             if !self.fill_token() {
                 return None;
             }
@@ -811,8 +666,6 @@ impl<'ctx> Parser<'ctx> {
         self.cached_body(rule, key)
     }
 
-    /// The left-recursion loop: re-parse with the last result memoized until the
-    /// match stops growing.
     fn grow_seed(&mut self, rule: &'static Rule, key: MemoKey) -> Option<Value> {
         let start = self.mark;
         let mut result: Option<Value> = None;
@@ -837,8 +690,6 @@ impl<'ctx> Parser<'ctx> {
         result
     }
 
-    /// A rule that is not a left-recursion leader: looked up and stored in the memo
-    /// or the per-pass cache.
     fn cached_body(&mut self, rule: &'static Rule, key: MemoKey) -> Option<Value> {
         let cache_key = (key.0, key.1, self.call_invalid_rules, self.barry);
         if rule.kind == RuleKind::Plain
@@ -877,7 +728,6 @@ impl<'ctx> Parser<'ctx> {
         result
     }
 
-    /// A parenthesised group, which `pegen` turns into an artificial rule.
     fn group(&mut self, rhs: &'static Rhs) -> Option<Value> {
         if self.failed() {
             return None;
@@ -946,7 +796,6 @@ impl<'ctx> Parser<'ctx> {
         AltOutcome::Matched(value)
     }
 
-    /// EXTRA: from the alternative's first token to the last non-whitespace token.
     #[must_use]
     pub fn extra(&self, start: usize) -> Pos {
         let first = self.token(start);
@@ -988,7 +837,6 @@ impl<'ctx> Parser<'ctx> {
         Err(self.set_syntax_error(last_token))
     }
 
-    /// Record `failure` as the self's error, which is known to be unset, and return it.
     fn record(&mut self, failure: SyntaxFailure) -> Raised {
         let error = Raised {
             failure,
@@ -999,7 +847,6 @@ impl<'ctx> Parser<'ctx> {
         error
     }
 
-    /// `_Pypegen_set_syntax_error`.
     fn set_syntax_error(&mut self, last_token: usize) -> Raised {
         if let Some(error) = self.error.clone() {
             if error.fatal || error.from_tokenizer {
@@ -1022,9 +869,7 @@ impl<'ctx> Parser<'ctx> {
         self.full_scan(error)
     }
 
-    /// `_PyPegen_tokenize_full_source_to_check_for_errors`.
     fn full_scan(&mut self, error: Raised) -> Raised {
-        // Lexing the rest of the file raises the rest of the tokenizer's warnings.
         self.flush_tokenizer_warnings(usize::MAX);
         let Some(failure) = &self.ctx.toks.failure else {
             return error;
@@ -1052,7 +897,6 @@ impl<'ctx> Parser<'ctx> {
     }
 }
 
-/// `_PyPegen_run_parser` for `file_input`: `Ok(())` when `CPython` accepts.
 pub fn run<'ctx>(ctx: &'ctx Ctx<'ctx>) -> (Result<(), Raised>, Vec<SyntaxWarning>) {
     let mut parser = Parser::new(ctx);
     let verdict = parser.run_passes();

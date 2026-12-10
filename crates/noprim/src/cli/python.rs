@@ -1,11 +1,7 @@
-//! Python standard-library behaviour the CLI's text depends on: `repr(str)`,
-//! `difflib.get_close_matches`, `inspect.cleandoc` and click's `TextWrapper.fill`.
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
 
-/// `str.isprintable`, approximated without a Unicode category table: controls,
-/// the common format characters and non-space separators are not printable.
 fn printable(character: char) -> bool {
     if character == ' ' {
         return true;
@@ -20,7 +16,6 @@ fn printable(character: char) -> bool {
     !format_or_separator
 }
 
-/// `repr(value)` for a `str`.
 #[must_use]
 pub fn repr(value: &str) -> String {
     let quote = if value.contains('\'') && !value.contains('"') {
@@ -51,20 +46,13 @@ pub fn repr(value: &str) -> String {
     out
 }
 
-/// difflib's similarity ratio `2 * matches / length`, kept as the exact fraction
-/// (numerator, denominator) so it compares without floating point. difflib's float
-/// division rounds correctly and these fractions have small denominators, so every
-/// comparison below agrees with the float one.
 #[derive(Clone, Copy, Debug)]
 struct Ratio {
-    /// `2 * matches`.
     numerator: u128,
-    /// The combined length of both sequences.
     denominator: u128,
 }
 
 impl Ratio {
-    /// `_calculate_ratio(matches, length)`: 1.0 when both sequences are empty.
     fn new(matches: usize, length: usize) -> Self {
         if length == 0 {
             return Self {
@@ -78,12 +66,10 @@ impl Ratio {
         }
     }
 
-    /// `ratio >= 0.6`, `get_close_matches`'s default cutoff.
     const fn meets_cutoff(self) -> bool {
         self.numerator.strict_mul(5) >= self.denominator.strict_mul(3)
     }
 
-    /// Orders two ratios by value.
     fn cmp_value(self, other: Self) -> Ordering {
         self.numerator
             .strict_mul(other.denominator)
@@ -91,42 +77,29 @@ impl Ratio {
     }
 }
 
-/// A count as a `u128`, which every `usize` fits in.
 fn widen(count: usize) -> u128 {
     u128::try_from(count).unwrap_or(u128::MAX)
 }
 
-/// The two characters at `left_index` and `right_index`, compared; out of range is
-/// unequal.
 fn same_at(left: &[char], left_index: usize, right: &[char], right_index: usize) -> bool {
     matches!((left.get(left_index), right.get(right_index)), (Some(lhs), Some(rhs)) if lhs == rhs)
 }
 
-/// A half-open window `[lo, hi)` of each sequence, as difflib's `(alo, ahi, blo, bhi)`.
 #[derive(Clone, Copy, Debug)]
 struct Window {
-    /// `alo`.
     alo: usize,
-    /// `ahi`.
     ahi: usize,
-    /// `blo`.
     blo: usize,
-    /// `bhi`.
     bhi: usize,
 }
 
-/// `difflib.SequenceMatcher` with `autojunk`, enough of it for the ratios.
 struct SequenceMatcher<'seq> {
-    /// `a`: the possibility.
     seq_a: &'seq [char],
-    /// `b`: the word.
     seq_b: &'seq [char],
-    /// `b2j`: where each character of `b` occurs, popular characters removed.
     b2j: BTreeMap<char, Vec<usize>>,
 }
 
 impl<'seq> SequenceMatcher<'seq> {
-    /// `SequenceMatcher(None, a, b)`.
     fn new(seq_a: &'seq [char], seq_b: &'seq [char]) -> Self {
         let mut b2j: BTreeMap<char, Vec<usize>> = BTreeMap::new();
         for (index, character) in seq_b.iter().enumerate() {
@@ -140,8 +113,6 @@ impl<'seq> SequenceMatcher<'seq> {
         SequenceMatcher { seq_a, seq_b, b2j }
     }
 
-    /// The longest run in `window` ending at each `j`, for the character at `i` of `a`;
-    /// `best` is raised to any longer run found.
     fn extend_runs(
         &self,
         (i, character): (usize, &char),
@@ -174,7 +145,6 @@ impl<'seq> SequenceMatcher<'seq> {
         newj2len
     }
 
-    /// `find_longest_match(alo, ahi, blo, bhi)` (there is no junk to extend over).
     fn find_longest_match(&self, window: Window) -> (usize, usize, usize) {
         let (seq_a, seq_b) = (self.seq_a, self.seq_b);
         let mut best = (window.alo, window.blo, 0);
@@ -205,7 +175,6 @@ impl<'seq> SequenceMatcher<'seq> {
         (start_a, start_b, size)
     }
 
-    /// The total size of `get_matching_blocks()`.
     fn matches(&self) -> usize {
         let mut queue = vec![Window {
             alo: 0,
@@ -240,17 +209,14 @@ impl<'seq> SequenceMatcher<'seq> {
         total
     }
 
-    /// The combined length of both sequences.
     const fn length(&self) -> usize {
         self.seq_a.len().strict_add(self.seq_b.len())
     }
 
-    /// `ratio()`.
     fn ratio(&self) -> Ratio {
         Ratio::new(self.matches(), self.length())
     }
 
-    /// `quick_ratio()`.
     fn quick_ratio(&self) -> Ratio {
         let mut available: BTreeMap<char, isize> = BTreeMap::new();
         for character in self.seq_b {
@@ -268,13 +234,11 @@ impl<'seq> SequenceMatcher<'seq> {
         Ratio::new(matches, self.length())
     }
 
-    /// `real_quick_ratio()`.
     fn real_quick_ratio(&self) -> Ratio {
         Ratio::new(self.seq_a.len().min(self.seq_b.len()), self.length())
     }
 }
 
-/// `difflib.get_close_matches(word, possibilities)` with n=3, cutoff=0.6.
 #[must_use]
 pub fn get_close_matches(word: &str, possibilities: &[String]) -> Vec<String> {
     let seq_b: Vec<char> = word.chars().collect();
@@ -290,7 +254,6 @@ pub fn get_close_matches(word: &str, possibilities: &[String]) -> Vec<String> {
             result.push((ratio, possibility.clone()));
         }
     }
-    // heapq.nlargest over (score, x): ties go to the larger string.
     result.sort_by(|lhs, rhs| rhs.0.cmp_value(lhs.0).then_with(|| rhs.1.cmp(&lhs.1)));
     result
         .into_iter()
@@ -299,7 +262,6 @@ pub fn get_close_matches(word: &str, possibilities: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// `inspect.cleandoc`.
 #[must_use]
 pub fn cleandoc(doc: &str) -> String {
     let expanded = expandtabs(doc);
@@ -330,7 +292,6 @@ pub fn cleandoc(doc: &str) -> String {
     lines.get(start..end).unwrap_or_default().join("\n")
 }
 
-/// `str.expandtabs()`, with the default tab size of 8.
 fn expandtabs(text: &str) -> String {
     let mut out = String::new();
     let mut column: usize = 0;
@@ -354,34 +315,28 @@ fn expandtabs(text: &str) -> String {
     out
 }
 
-/// textwrap's whitespace: `\t\n\x0b\x0c\r `.
 const fn tw_space(character: char) -> bool {
     matches!(character, '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r' | ' ')
 }
 
-/// `\w`.
 fn word(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// `[^\d\W]`: a letter.
 fn letter(character: Option<&char>) -> bool {
     character.is_some_and(|&found| word(found) && !found.is_numeric())
 }
 
-/// `[\w!"'&.,?]`: a word character or the punctuation that may end a word.
 fn word_punct(character: char) -> bool {
     word(character) || "!\"'&.,?".contains(character)
 }
 
-/// How many characters at the start of `text` satisfy `predicate`.
 fn run_len(text: &[char], predicate: impl Fn(char) -> bool) -> usize {
     text.iter()
         .take_while(|&&character| predicate(character))
         .count()
 }
 
-/// Whether two or more dashes start at `from`, followed by a word character.
 fn dashes_then_word(text: &[char], from: usize) -> bool {
     let run = run_len(text.get(from..).unwrap_or_default(), |character| {
         character == '-'
@@ -392,8 +347,6 @@ fn dashes_then_word(text: &[char], from: usize) -> bool {
             .is_some_and(|&found| word(found))
 }
 
-/// The hyphenated-word alternative of `wordsep_re`: whether a hyphen ending just
-/// before `after` splits a word there, judged by its lookbehind and lookahead.
 fn hyphen_splits(text: &[char], after: usize) -> bool {
     let back = |offset: usize| text.get(after.checked_sub(offset)?);
     let ahead = |offset: usize| text.get(after.checked_add(offset)?);
@@ -402,7 +355,6 @@ fn hyphen_splits(text: &[char], after: usize) -> bool {
     behind && letter(ahead(0)) && (letter(ahead(1)) || (ahead(1) == Some(&'-') && letter(ahead(2))))
 }
 
-/// One match of `textwrap.TextWrapper.wordsep_re` starting at `start`: its end.
 fn wordsep_at(text: &[char], start: usize) -> Option<usize> {
     let rest = text.get(start..)?;
     let &first = rest.first()?;
@@ -419,15 +371,12 @@ fn wordsep_at(text: &[char], start: usize) -> Option<usize> {
     let mut end = start;
     while text.get(end).is_some_and(|&found| !tw_space(found)) {
         end = end.strict_add(1);
-        // hyphenated word
         if text.get(end) == Some(&'-') && hyphen_splits(text, end.strict_add(1)) {
             return Some(end.strict_add(1));
         }
-        // end of word
         if text.get(end).is_none_or(|&found| tw_space(found)) {
             return Some(end);
         }
-        // em-dash
         let after_punct = text
             .get(end.strict_sub(1))
             .is_some_and(|&found| word_punct(found));
@@ -438,12 +387,10 @@ fn wordsep_at(text: &[char], start: usize) -> Option<usize> {
     None
 }
 
-/// The characters of `text` in `start..end`, as a string.
 fn collect_range(text: &[char], start: usize, end: usize) -> String {
     text.get(start..end).unwrap_or_default().iter().collect()
 }
 
-/// `TextWrapper._split`: `wordsep_re.split(text)`, empties dropped.
 fn chunks(text: &[char]) -> Vec<String> {
     let mut out = Vec::new();
     let mut last = 0;
@@ -465,13 +412,10 @@ fn chunks(text: &[char]) -> Vec<String> {
     out
 }
 
-/// The length of `text` in characters.
 fn char_len(text: &str) -> usize {
     text.chars().count()
 }
 
-/// One line of `TextWrapper._wrap_chunks`: takes the chunks that fit in `width`
-/// (`None` when the indent alone is wider), cutting a word too long for any line.
 fn wrap_line(chunks: &mut Vec<String>, width: Option<usize>) -> Vec<String> {
     let fits = |used: usize, chunk: &String| {
         width.is_some_and(|room| used.strict_add(char_len(chunk)) <= room)
@@ -485,7 +429,6 @@ fn wrap_line(chunks: &mut Vec<String>, width: Option<usize>) -> Vec<String> {
     if let Some(chunk) = chunks.last_mut()
         && width.is_none_or(|room| char_len(chunk) > room)
     {
-        // Nothing was taken past `width`, so `room >= current_len`.
         let space_left = width.map_or(1, |room| room.saturating_sub(current_len).max(1));
         let cut: String = chunk.chars().take(space_left).collect();
         *chunk = chunk.chars().skip(space_left).collect();
@@ -495,8 +438,6 @@ fn wrap_line(chunks: &mut Vec<String>, width: Option<usize>) -> Vec<String> {
     current
 }
 
-/// click's `TextWrapper.fill` (`break_on_hyphens`, `drop_whitespace`, the overridden
-/// long-word cut).
 #[must_use]
 pub fn fill(text: &str, width: usize, initial_indent: &str, subsequent_indent: &str) -> String {
     let chars: Vec<char> = expandtabs(text).chars().collect();
@@ -520,7 +461,6 @@ pub fn fill(text: &str, width: usize, initial_indent: &str, subsequent_indent: &
     lines.join("\n")
 }
 
-/// click's `wrap_text(text, width, initial_indent, subsequent_indent)`.
 #[must_use]
 pub fn wrap_text(
     text: &str,
@@ -531,17 +471,12 @@ pub fn wrap_text(
     fill(text, width, initial_indent, subsequent_indent)
 }
 
-/// One paragraph of `wrap_text(..., preserve_paragraphs=True)`.
 struct Paragraph {
-    /// The paragraph's own indent, on top of the caller's.
     indent: usize,
-    /// Whether it opened with `\b`, which keeps its lines as they are.
     raw: bool,
-    /// Its text.
     text: String,
 }
 
-/// click's `_flush_par`: ends the paragraph collected in `buf`.
 fn flush_paragraph(
     paragraphs: &mut Vec<Paragraph>,
     buf: &mut Vec<String>,
@@ -564,7 +499,6 @@ fn flush_paragraph(
     buf.clear();
 }
 
-/// click's `wrap_text(..., preserve_paragraphs=True)`.
 #[must_use]
 pub fn wrap_paragraphs(
     text: &str,

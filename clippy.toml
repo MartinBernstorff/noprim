@@ -36,7 +36,6 @@ absolute-paths-max-segments = 2
 # Other strictness
 avoid-breaking-exported-api = false
 check-private-items = false  # true makes clippy demand `# Panics` docs on #[test] fns
-missing-docs-in-crate-items = true
 warn-on-all-wildcard-imports = true
 disallowed-names = ["foo", "bar", "baz", "quux", "tmp", "temp", "data2", "test1"]
 

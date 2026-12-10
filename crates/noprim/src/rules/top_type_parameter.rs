@@ -1,8 +1,6 @@
-//! Port of `noprim_core.rules.top_type_parameter`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM004: a parameter annotated with a top type such as `Any`.
 pub const TOP_TYPE_PARAMETER: Rule = Rule {
     code: "NOPRIM004",
     name: "top-type-parameter",

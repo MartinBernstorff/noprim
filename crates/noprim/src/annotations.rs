@@ -1,16 +1,9 @@
-//! OWNER: agent B. Port of `noprim_core.annotations`.
-//!
-//! Reads the type names out of an annotation. Works on ruff's AST, which for every node
-//! kind matched here (`Name`, `Attribute`, `Subscript`, `Call`, `BinOp`, `Tuple`, `List`
-//! and a `str` constant) has the same shape as `CPython`'s.
 use std::collections::BTreeSet;
 
 use ruff_python_ast::Expr;
 
 use crate::model::{AnnotationText, SymbolName, TypeNames};
 
-/// The name an annotation is headed by: `Name`, `mod.Name`, `Name[...]` and `Name(...)`
-/// all give `Name`.
 #[must_use]
 pub fn head_name(expression: &Expr) -> SymbolName {
     if let Expr::Name(name) = expression {
@@ -22,16 +15,10 @@ pub fn head_name(expression: &Expr) -> SymbolName {
     } else if let Expr::Call(call) = expression {
         head_name(&call.func)
     } else {
-        // Unresolvable expressions get "", which no deny-list entry can match.
         SymbolName(String::new())
     }
 }
 
-/// `ast.parse(text, mode="eval").body`, or `None` where `CPython` 3.13 raises
-/// `SyntaxError`.
-///
-/// ruff's expression parser is more lenient than `CPython`'s eval mode in a few places
-/// that can name a type, so those are rejected here first.
 fn parse(text: &str) -> Option<Expr> {
     if text.contains('\0') || text.starts_with('\u{feff}') || starts_indented(text) {
         return None;
@@ -41,10 +28,6 @@ fn parse(text: &str) -> Option<Expr> {
         .map(ruff_python_parser::Parsed::into_expr)
 }
 
-/// `CPython`'s tokenizer emits an INDENT for an indented first logical line even in eval
-/// mode, which the eval grammar rejects ("unexpected indent"). Blank and comment-only
-/// lines before it are skipped; a form feed resets the column, a tab advances it to the
-/// next multiple of eight.
 fn starts_indented(text: &str) -> bool {
     let normalised = text.replace("\r\n", "\n").replace('\r', "\n");
     for line in normalised.split('\n') {
@@ -78,8 +61,6 @@ fn union_of_names<'expr>(expressions: impl IntoIterator<Item = &'expr Expr>) -> 
     )
 }
 
-/// Every type name an annotation mentions, looking inside subscripts, unions, tuples,
-/// lists and string annotations, but not into `Literal[...]`.
 #[must_use]
 pub fn names_in(annotation: &Expr) -> TypeNames {
     if let Expr::Name(name) = annotation {
@@ -87,7 +68,6 @@ pub fn names_in(annotation: &Expr) -> TypeNames {
     } else if let Expr::Attribute(attribute) = annotation {
         TypeNames(BTreeSet::from([attribute.attr.id.to_string()]))
     } else if let Expr::Subscript(subscript) = annotation {
-        // Literal's arguments are values, not types.
         if head_name(&subscript.value).0 == "Literal" {
             TypeNames::default()
         } else {
@@ -106,19 +86,16 @@ pub fn names_in(annotation: &Expr) -> TypeNames {
     }
 }
 
-/// `names_in` of an annotation's source text; nothing when it does not parse.
 #[must_use]
 pub fn names_in_text(text: &AnnotationText) -> TypeNames {
     parse(&text.0).map_or_else(TypeNames::default, |parsed| names_in(&parsed))
 }
 
-/// Whether an annotation's source text is exactly `name`, quoted or not.
 #[must_use]
 pub fn text_is_exactly(text: &AnnotationText, name: &SymbolName) -> bool {
     parse(&text.0).is_some_and(|parsed| is_exactly(&parsed, name))
 }
 
-/// Whether an annotation is exactly `name` (bare, dotted or as a string annotation).
 #[must_use]
 pub fn is_exactly(annotation: &Expr, name: &SymbolName) -> bool {
     if let Expr::Name(found) = annotation {
@@ -227,7 +204,6 @@ mod tests {
         }
     }
 
-    /// Where ruff's expression parser accepts what `CPython`'s eval mode rejects.
     #[test]
     fn text_cpython_rejects_names_nothing() {
         for annotation in [

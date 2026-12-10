@@ -1,11 +1,3 @@
-//! Reading a baseline document the way `_Document.model_validate_json` does, and
-//! writing one the way `json.dumps(document, indent=2)` does.
-//!
-//! pydantic parses with jiter, which is laxer than `serde_json` in ways a hand-edited
-//! file can reach (`NaN`, `Infinity`, integers of any size), and validates in lax
-//! mode, where a version may be `2.0`, `"2"` or `true`. Both are reproduced here
-//! rather than approximated, since the difference decides between "not a valid
-//! noprim baseline" and "unsupported baseline version".
 use crate::model::{
     AnnotationText, BaselineKey, Filename, Qualname, RuleCode, Surface, SurfaceKey,
 };
@@ -18,23 +10,18 @@ use indexmap::IndexMap;
 enum Value {
     Null,
     Bool(bool),
-    /// An integer literal: optional `-`, then digits.
     Int(String),
     Float(f64),
     Str(String),
     Array(Vec<Self>),
-    /// Every pair, duplicates included, in document order.
     Object(Vec<(String, Self)>),
 }
 
-/// A cursor over the document: what is left to parse, and how deeply nested it is.
 struct Parser<'doc> {
     rest: &'doc str,
     depth: usize,
 }
 
-/// jiter's recursion limit, counting the document's own object: pydantic accepts 200
-/// arrays nested inside it and rejects 201.
 const MAX_DEPTH: usize = 201;
 
 impl<'doc> Parser<'doc> {
@@ -46,7 +33,6 @@ impl<'doc> Parser<'doc> {
         self.rest.as_bytes().first().copied()
     }
 
-    /// Consumes the next character, if there is one.
     fn next_char(&mut self) -> Option<char> {
         let mut chars = self.rest.chars();
         let character = chars.next();
@@ -59,7 +45,6 @@ impl<'doc> Parser<'doc> {
         Some(())
     }
 
-    /// Consumes `count` bytes, all of which have been checked to be ASCII.
     fn take(&mut self, count: usize) -> Option<&'doc str> {
         let (taken, after) = self.rest.split_at_checked(count)?;
         self.rest = after;
@@ -92,7 +77,6 @@ impl<'doc> Parser<'doc> {
         (self.depth <= MAX_DEPTH).then_some(())
     }
 
-    /// Consumes a closing bracket and leaves its level of nesting.
     fn close(&mut self) {
         let _bracket = self.next_char();
         self.depth = self.depth.strict_sub(1);
@@ -168,7 +152,6 @@ impl<'doc> Parser<'doc> {
         u32::from_str_radix(digits, 16).ok()
     }
 
-    /// The character a `\u` escape spells, pairing surrogates as JSON does.
     fn unicode_escape(&mut self) -> Option<char> {
         let first = self.hex4()?;
         let code = match first {
@@ -190,7 +173,6 @@ impl<'doc> Parser<'doc> {
         char::from_u32(code)
     }
 
-    /// The character the escape after a backslash spells.
     fn escape(&mut self) -> Option<char> {
         match self.next_char()? {
             '"' => Some('"'),
@@ -219,7 +201,6 @@ impl<'doc> Parser<'doc> {
         }
     }
 
-    /// Consumes a run of ASCII digits, possibly empty.
     fn digits(&mut self) -> &'doc str {
         let count = self.rest.bytes().take_while(u8::is_ascii_digit).count();
         self.take(count).unwrap_or_default()
@@ -270,18 +251,15 @@ fn parse(bytes: &[u8]) -> Option<Value> {
     parser.rest.is_empty().then_some(value)
 }
 
-/// A validated integer, kept as text so a version of any size prints as Python would.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Version(String);
 
 impl Version {
-    /// The version this noprim writes.
     #[must_use]
     pub fn is_current(&self) -> bool {
         self.0 == "2"
     }
 
-    /// Below the current version.
     #[must_use]
     pub fn is_outdated(&self) -> bool {
         self.0.starts_with('-') || self.0 == "0" || self.0 == "1"
@@ -294,7 +272,6 @@ impl fmt::Display for Version {
     }
 }
 
-/// Sign and digits, without leading zeros, `-0` folded into `0`.
 fn canonical(negative: bool, digits: &str) -> Version {
     let trimmed = digits.trim_start_matches('0');
     if trimmed.is_empty() {
@@ -303,8 +280,6 @@ fn canonical(negative: bool, digits: &str) -> Version {
     Version(format!("{}{trimmed}", if negative { "-" } else { "" }))
 }
 
-/// Python's `int()` grammar over ASCII digits: a sign, then digits with single
-/// underscores between them.
 fn integer_text(text: &str) -> Option<Version> {
     let (negative, unsigned) = text
         .strip_prefix('-')
@@ -334,8 +309,6 @@ fn integer_text(text: &str) -> Option<Version> {
     Some(canonical(negative, &digits))
 }
 
-/// pydantic's lax `int` from a whole float below 2**63 in magnitude, which no i64
-/// reaches; printed exactly, as `int(number)` would.
 fn float_int(number: f64) -> Option<Version> {
     if !number.is_finite() || number.fract() != 0.0_f64 || number.abs() >= 2.0_f64.powi(63) {
         return None;
@@ -346,7 +319,6 @@ fn float_int(number: f64) -> Option<Version> {
     ))
 }
 
-/// pydantic's lax `int` from a JSON value.
 fn as_int(value: &Value) -> Option<Version> {
     match value {
         Value::Int(spelled) => {
@@ -372,7 +344,6 @@ fn as_int(value: &Value) -> Option<Version> {
     }
 }
 
-/// A model field: the last pair with that key, as pydantic looks it up.
 fn field<'pairs>(pairs: &'pairs [(String, Value)], name: &str) -> Option<&'pairs Value> {
     pairs
         .iter()
@@ -393,16 +364,12 @@ fn string(value: Option<&Value>) -> Option<String> {
     }
 }
 
-/// A baseline document: its version and every key it records, file by file.
 #[derive(Debug)]
 pub struct Document {
-    /// The document's `version`, as pydantic validates it.
     pub version: Version,
-    /// The keys, in document order with later duplicate files replacing earlier ones.
     pub keys: Vec<BaselineKey>,
 }
 
-/// The keys one file's entries record; `None` where pydantic raises.
 fn file_keys(filename: &str, entries: &Value) -> Option<Vec<BaselineKey>> {
     let Value::Array(items) = entries else {
         return None;
@@ -427,7 +394,6 @@ fn file_keys(filename: &str, entries: &Value) -> Option<Vec<BaselineKey>> {
     Some(keys)
 }
 
-/// `_Document.model_validate_json(bytes)`: None where pydantic raises.
 #[must_use]
 pub fn read_document(bytes: &[u8]) -> Option<Document> {
     let Value::Object(top) = parse(bytes)? else {
@@ -437,7 +403,6 @@ pub fn read_document(bytes: &[u8]) -> Option<Document> {
     let Value::Object(files) = field(&top, "files")? else {
         return None;
     };
-    // A dict validates every pair, and a later duplicate replaces an earlier one.
     let mut by_file: IndexMap<String, Vec<BaselineKey>> = IndexMap::new();
     for (filename, entries) in files {
         let keys = file_keys(filename, entries)?;
@@ -449,9 +414,7 @@ pub fn read_document(bytes: &[u8]) -> Option<Document> {
     })
 }
 
-/// `json.dumps(text)` with `ensure_ascii=True`.
 fn quoted(text: &str) -> String {
-    // A capacity hint only, so saturating changes nothing.
     let mut out = String::with_capacity(text.len().saturating_add(2));
     out.push('"');
     for character in text.chars() {
@@ -476,7 +439,6 @@ fn quoted(text: &str) -> String {
     out
 }
 
-/// `_Serialised.of(baseline)`: `keys` must be sorted.
 pub fn serialise<'key, Keys>(keys: Keys) -> String
 where
     Keys: IntoIterator<Item = &'key BaselineKey>,

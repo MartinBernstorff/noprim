@@ -1,9 +1,7 @@
-//! Port of `noprim_core.rules.primitive_return`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
 use crate::rules::predicate_return::returns_a_bare_bool;
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM002: a return annotated with a denied primitive type.
 pub const PRIMITIVE_RETURN: Rule = Rule {
     code: "NOPRIM002",
     name: "primitive-return",
@@ -16,7 +14,6 @@ pub const PRIMITIVE_RETURN: Rule = Rule {
 fn applies(site: &Site, config: &CheckConfig) -> bool {
     site.surface == Surface::Return
         && config.denied.matches(&site.names)
-        // A bare bool return belongs to the predicate rule, which opts in separately.
         && !returns_a_bare_bool(site)
 }
 

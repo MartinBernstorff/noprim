@@ -1,9 +1,7 @@
-//! Port of `noprim_core.rules.predicate_return`.
 use crate::annotations::text_is_exactly;
 use crate::model::{CheckConfig, Site, Surface, SymbolName};
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM007: a function returning a bare `bool`.
 pub const PREDICATE_RETURN: Rule = Rule {
     code: "NOPRIM007",
     name: "predicate-return",
@@ -13,7 +11,6 @@ pub const PREDICATE_RETURN: Rule = Rule {
     message: generic_message,
 };
 
-/// Whether a site is a return annotated with exactly `bool`.
 #[must_use]
 pub fn returns_a_bare_bool(site: &Site) -> bool {
     site.surface == Surface::Return

@@ -1,4 +1,3 @@
-//! Port of `noprim_cli/test_render.py`.
 use super::*;
 use crate::model::{
     AnnotationText, Filename, Owner, Qualname, RuleCode, SourceFile, SuppressedViolation,
@@ -106,7 +105,6 @@ fn split(count: usize, files: usize, deleted: usize) -> WrittenBaseline {
     }
 }
 
-/// Stands in for `rules::message`, which another module owns.
 fn fake_message(flagged: &Violation) -> String {
     format!("<{}>", flagged.qualname.0)
 }
@@ -132,7 +130,6 @@ fn pretty_duration_rounds_like_python() {
         (1.0_f64, "1.00s"),
         (1.2351_f64, "1.24s"),
         (62.5_f64, "62.50s"),
-        // Ties round to even, on the float's exact value, as CPython does.
         (1.125_f64, "1.12s"),
         (1.015_f64, "1.01s"),
         (0.0005_f64, "0ms"),
@@ -615,7 +612,6 @@ fn json_describes_every_violation() {
 
 #[test]
 fn json_is_byte_for_byte_pydantic() {
-    // `model_dump_json(indent=2)` as Python emits it: non-ASCII raw, controls escaped.
     let flagged = violation(
         "\u{e9}.py",
         "NOPRIM001",

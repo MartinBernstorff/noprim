@@ -1,5 +1,3 @@
-//! OWNER: agent C. Port of `noprim_core.settings` and `noprim_io.settings`, including
-//! pydantic's validation-error text and tomllib's decode-error text.
 pub mod printable;
 pub mod pyrepr;
 pub mod toml;
@@ -21,57 +19,33 @@ use std::path::{Path, PathBuf};
 use std::string::FromUtf8Error;
 use validate::{Key, LineError, Value};
 
-/// One `[[per-path]]` entry (`PathOverride`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PathOverride {
-    /// Skip parameters and attributes matching these globs.
     pub ignore_names: Vec<String>,
-    /// Skip parameters matching these globs.
     pub ignore_param_names: Vec<String>,
-    /// Skip attributes matching these globs.
     pub ignore_attribute_names: Vec<String>,
-    /// Skip the body of a nested class matching these globs.
     pub ignore_inner_classes: Vec<String>,
-    /// Remove these types from the deny-list.
     pub allow: Vec<String>,
-    /// Add these types to the deny-list.
     pub deny: Vec<String>,
-    /// Drop these rule codes for the matching paths.
     pub ignore: Vec<Selector>,
-    /// Globs the entry applies to, in gitignore syntax.
     pub paths: Vec<String>,
 }
 
-/// Validated settings (`noprim_core.settings.Settings`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
-    /// Skip parameters and attributes matching these globs.
     pub ignore_names: Vec<String>,
-    /// Skip parameters matching these globs.
     pub ignore_param_names: Vec<String>,
-    /// Skip attributes matching these globs.
     pub ignore_attribute_names: Vec<String>,
-    /// Skip the body of a nested class matching these globs.
     pub ignore_inner_classes: Vec<String>,
-    /// Remove these types from the deny-list.
     pub allow: Vec<String>,
-    /// Add these types to the deny-list.
     pub deny: Vec<String>,
-    /// Drop these rule codes from the run.
     pub ignore: Vec<Selector>,
-    /// Globs to skip while walking, anchored at the config.
     pub exclude: Vec<String>,
-    /// The rule set select, extend-select and ignore work on.
     pub preset: Preset,
-    /// None, not empty: unset means the preset's rules.
     pub select: Option<Vec<Selector>>,
-    /// Run these rule codes as well as the selected ones.
     pub extend_select: Vec<Selector>,
-    /// Skip bool parameters of a Typer command or callback.
     pub exempt_typer_args: bool,
-    /// Skip the body of a class subclassing these, as for `RootModel`.
     pub extend_root_models: Vec<String>,
-    /// Overrides applied on top of the keys above, by path.
     pub per_path: Vec<PathOverride>,
 }
 
@@ -96,8 +70,6 @@ impl Default for Settings {
     }
 }
 
-/// `str(error)` of whatever `_settings` in main.py catches (`OSError`, `TOMLDecodeError`,
-/// `ValidationError`), byte for byte.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
 
@@ -121,7 +93,6 @@ fn override_from(values: Vec<(Key, Value)>) -> PathOverride {
             Key::Deny => entry.deny = strings(value),
             Key::Ignore => entry.ignore = validate::selectors(&strings(value)),
             Key::Paths => entry.paths = strings(value),
-            // Settings' own fields: `override_fields` never yields them.
             Key::Exclude
             | Key::Preset
             | Key::Select
@@ -134,7 +105,6 @@ fn override_from(values: Vec<(Key, Value)>) -> PathOverride {
     entry
 }
 
-/// Sets the field `key` names on `settings` to `value`.
 fn apply(settings: &mut Settings, key: Key, value: Value) {
     match key {
         Key::IgnoreNames => settings.ignore_names = strings(value),
@@ -167,7 +137,6 @@ fn apply(settings: &mut Settings, key: Key, value: Value) {
                 settings.per_path = entries.into_iter().map(override_from).collect();
             }
         }
-        // `PathOverride`'s own field: `settings_fields` never yields it.
         Key::Paths => {}
     }
 }
@@ -209,8 +178,6 @@ fn selector_names(selectors: &[Selector]) -> Vec<String> {
         .collect()
 }
 
-/// The JSON a Python value dumps to. A dump only ever holds `None`, bools, strings,
-/// lists, tuples and dicts; numbers keep their value and dates their `repr`.
 fn py_to_json(value: &PyValue) -> Json {
     match value {
         PyValue::None => Json::Null,
@@ -242,7 +209,6 @@ fn names_message(prefix: &str, names: &[String]) -> String {
     format!("{prefix}{}", names.join(", "))
 }
 
-/// `_validated`: the checks on one allow/deny pair, against the deny-list they adjust.
 fn validated_names(
     allow: &[String],
     deny: &[String],
@@ -301,7 +267,6 @@ fn joined(first: &[String], second: &[String]) -> Vec<String> {
 }
 
 impl PathOverride {
-    /// `PathOverride.matches`: an empty path lies outside the anchored tree.
     #[must_use]
     pub fn matches(&self, path: &str) -> bool {
         if path.is_empty() {
@@ -335,12 +300,6 @@ impl PathOverride {
 }
 
 impl Settings {
-    /// `Settings.model_validate(document)`: keys may be aliases (`extend-select`) or
-    /// field names (`extend_select`), as `populate_by_name=True` allows.
-    ///
-    /// # Errors
-    ///
-    /// `str(ValidationError)` when the document does not validate.
     pub fn validate(document: &Map<String, Json>) -> Result<Self, Error> {
         let input = PyValue::Dict(
             document
@@ -351,11 +310,6 @@ impl Settings {
         Self::validate_py(&input)
     }
 
-    /// `Settings.model_validate` over a Python value.
-    ///
-    /// # Errors
-    ///
-    /// `str(ValidationError)` when the value does not validate.
     pub fn validate_py(input: &PyValue) -> Result<Self, Error> {
         let mut errors = Vec::new();
         let values = if let PyValue::Dict(entries) = input {
@@ -398,7 +352,6 @@ impl Settings {
         }
     }
 
-    /// `_names_are_coherent`, the after-validator.
     fn coherence(&self) -> Result<(), String> {
         let _selection: Selection = self.selection(&[])?;
         validated_names(&self.allow, &self.deny, &default_denied_types().0)?;
@@ -427,14 +380,11 @@ impl Settings {
         adjusted(&default_denied_types().0, &self.allow, &self.deny)
     }
 
-    /// `Settings.model_dump()`: keyed by field name, in declaration order.
     #[must_use]
     pub fn dump(&self) -> Map<String, Json> {
         entries_to_json(&self.dump_entries(false))
     }
 
-    /// `model_dump()` as Python holds it (`python = true`: tuples and a `Preset`
-    /// member), or JSON-shaped (lists and a string).
     fn dump_entries(&self, python: bool) -> Vec<(String, PyValue)> {
         let strings = |items: &[String]| py_strings(items, python);
         let preset = if python {
@@ -494,15 +444,6 @@ impl Settings {
         ]
     }
 
-    /// main.py's `_overridden`: `Settings.model_validate(settings.model_dump() |
-    /// overrides)`, with the overrides as Typer hands them over (lists of str, a bool,
-    /// a `Preset` member for "preset"). Prefer this over `dump()` + `validate()`: an
-    /// error quotes the merged dict, and only this reproduces Python's repr of it
-    /// (tuples, `<Preset.ALL: 'all'>`).
-    ///
-    /// # Errors
-    ///
-    /// `str(ValidationError)` when the merged settings do not validate.
     pub fn overridden(&self, overrides: &Map<String, Json>) -> Result<Self, Error> {
         if overrides.is_empty() {
             return Ok(self.clone());
@@ -522,8 +463,6 @@ impl Settings {
         Self::validate_py(&PyValue::Dict(entries))
     }
 
-    /// Field names in declaration order, with their description and whether repeatable
-    /// (what `_help` in main.py computes).
     #[must_use]
     pub fn fields() -> Vec<(&'static str, &'static str, bool)> {
         validate::settings_fields()
@@ -535,7 +474,6 @@ impl Settings {
             .collect()
     }
 
-    /// `description(Settings, name)` (and `PathOverride`'s `paths`).
     #[must_use]
     pub fn description(name: &str) -> Option<&'static str> {
         validate::settings_fields()
@@ -544,12 +482,6 @@ impl Settings {
             .map(|field| field.description)
     }
 
-    /// `Settings.resolve(RelativePath(path))`.
-    ///
-    /// # Panics
-    ///
-    /// Never for validated settings: validation already rejected every selector that
-    /// selects nothing, which is the only way a selection fails.
     #[must_use]
     #[expect(
         clippy::expect_used,
@@ -598,21 +530,17 @@ impl Settings {
     }
 }
 
-/// Settings together with the directory their config file sits in.
 #[derive(Clone, Debug)]
 #[expect(
     clippy::module_name_repetitions,
     reason = "callers across the crate name it; mirrors Python's `LoadedSettings`"
 )]
 pub struct LoadedSettings {
-    /// The validated settings.
     pub settings: Settings,
-    /// The config file's directory, which globs are anchored at; `None` without one.
     pub anchor: Option<PathBuf>,
 }
 
 impl LoadedSettings {
-    /// The defaults, anchored nowhere.
     #[must_use]
     pub fn empty() -> Self {
         Self {
@@ -621,19 +549,16 @@ impl LoadedSettings {
         }
     }
 
-    /// The `exclude` globs.
     #[must_use]
     pub fn excludes(&self) -> Vec<String> {
         self.settings.exclude.clone()
     }
 
-    /// The configuration that applies to `file`.
     #[must_use]
     pub fn for_file(&self, file: &SourceFile) -> CheckConfig {
         self.settings.resolve(&self.relative(file))
     }
 
-    /// `_relative`: posix path from the anchor, both resolved; "" outside it.
     #[must_use]
     pub fn relative(&self, file: &SourceFile) -> String {
         let Some(anchor) = &self.anchor else {
@@ -643,7 +568,6 @@ impl LoadedSettings {
     }
 }
 
-/// `[Errno N] strerror: 'path'`, as Python words an `OSError` carrying a filename.
 fn os_error(error: &IoError, path: &Path) -> Error {
     let shown = error.to_string();
     let strerror = shown
@@ -656,8 +580,6 @@ fn os_error(error: &IoError, path: &Path) -> Error {
     ))
 }
 
-/// `bytes.decode()`'s `UnicodeDecodeError` text. Python does not catch it (a traceback),
-/// so this is a best effort at saying the same thing.
 fn decoded(bytes: Vec<u8>) -> Result<String, Error> {
     String::from_utf8(bytes).map_err(|error| decode_error(&error))
 }
@@ -665,7 +587,6 @@ fn decoded(bytes: Vec<u8>) -> Result<String, Error> {
 fn decode_error(error: &FromUtf8Error) -> Error {
     let utf8 = error.utf8_error();
     let position = utf8.valid_up_to();
-    // Decoding stops at a byte of the input, so there is always one to quote.
     let byte = error.as_bytes().get(position).copied().unwrap_or_default();
     let reason = match utf8.error_len() {
         None => "unexpected end of data",
@@ -682,7 +603,6 @@ fn read(path: &Path) -> Result<String, Error> {
     decoded(bytes)
 }
 
-/// `Path.read_text()`: universal newlines turn "\r\n" and a lone "\r" into "\n".
 fn read_text(path: &Path) -> Result<String, Error> {
     Ok(read(path)?.replace("\r\n", "\n").replace('\r', "\n"))
 }
@@ -701,7 +621,6 @@ fn get<'value>(value: &'value PyValue, key: &str) -> Option<&'value PyValue> {
         .map(|(_, item)| item)
 }
 
-/// `_is_config`; reads a pyproject.toml to see whether it declares `[tool.noprim]`.
 fn is_config(file: &Path) -> Result<bool, Error> {
     if !file.is_file() {
         return Ok(false);
@@ -715,7 +634,6 @@ fn is_config(file: &Path) -> Result<bool, Error> {
     )
 }
 
-/// `_config_in`: lazily, so a pyproject.toml beside a noprim.toml is never read.
 fn config_in(directory: &Path) -> Result<Option<PathBuf>, Error> {
     for name in ["noprim.toml", "pyproject.toml"] {
         let file = directory.join(name);
@@ -726,7 +644,6 @@ fn config_in(directory: &Path) -> Result<Option<PathBuf>, Error> {
     Ok(None)
 }
 
-/// `_document`: what pydantic-settings' TOML sources hand to `model_validate`.
 fn document(file: &Path) -> Result<PyValue, Error> {
     if is_standalone(file) {
         return toml::loads(&read(file)?).map_err(Error);
@@ -741,8 +658,6 @@ fn document(file: &Path) -> Result<PyValue, Error> {
     if matches!(table, PyValue::Dict(_)) {
         Ok(table)
     } else {
-        // pydantic-settings calls `.keys()` on it: an AttributeError Python does not
-        // catch.
         Err(Error(format!(
             "'{}' object has no attribute 'keys'",
             table.type_name()
@@ -750,25 +665,17 @@ fn document(file: &Path) -> Result<PyValue, Error> {
     }
 }
 
-/// `_searched`: up to and including the repo root, or only `start` outside a repo.
 fn searched(start: &Path) -> Vec<PathBuf> {
     let Some(root) = repo_root(start) else {
         return vec![pure_path(start)];
     };
     let mut lineage = ancestry(start);
-    // The repo root is one of `start`'s ancestors, so this always cuts.
     if let Some(end) = lineage.iter().position(|ancestor| *ancestor == root) {
         lineage.truncate(end.strict_add(1));
     }
     lineage
 }
 
-/// `load_settings(ExistingDirectory(start))`.
-///
-/// # Errors
-///
-/// `str(error)` of the `OSError`, `TOMLDecodeError` or `ValidationError` that reading
-/// and validating the nearest config raises.
 #[expect(
     clippy::module_name_repetitions,
     reason = "mirrors Python's `load_settings`, which callers across the crate name"

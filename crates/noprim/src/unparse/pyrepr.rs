@@ -1,4 +1,3 @@
-//! Python `repr` of literal values, as `CPython` 3.13 writes them.
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 use core::str::Chars;
@@ -6,10 +5,8 @@ use ruff_python_ast::Int;
 
 use super::printable::NON_PRINTABLE;
 
-/// `_INFSTR`: `"1e" + repr(sys.float_info.max_10_exp + 1)`.
 const INFSTR: &str = "1e309";
 
-/// `str.isprintable()` for a single character.
 #[must_use]
 pub fn is_printable(character: char) -> bool {
     let code = u32::from(character);
@@ -29,7 +26,6 @@ pub fn is_printable(character: char) -> bool {
         .is_err()
 }
 
-/// `c.encode("unicode_escape").decode("ascii")` for a character that needs escaping.
 pub fn push_unicode_escape(out: &mut String, character: char) {
     let code = u32::from(character);
     match character {
@@ -46,15 +42,12 @@ pub fn push_unicode_escape(out: &mut String, character: char) {
     }
 }
 
-/// `repr(str)`.
 #[must_use]
 pub fn str_repr(value: &str) -> String {
     let codepoints: Vec<u32> = value.chars().map(u32::from).collect();
     codepoints_repr(&codepoints)
 }
 
-/// `repr(str)` for a string given as codepoints, which (unlike a Rust `str`)
-/// may contain lone surrogates.
 #[must_use]
 pub fn codepoints_repr(value: &[u32]) -> String {
     let quote = if value.contains(&u32::from('\'')) && !value.contains(&u32::from('"')) {
@@ -71,7 +64,6 @@ pub fn codepoints_repr(value: &[u32]) -> String {
     out
 }
 
-/// One code point of `repr`'s body, escaped the way `repr` escapes it.
 fn push_codepoint(out: &mut String, code: u32, quote: char) {
     match char::from_u32(code) {
         Some(character) if character == quote || character == '\\' => {
@@ -86,12 +78,10 @@ fn push_codepoint(out: &mut String, code: u32, quote: char) {
         {
             out.push(character);
         }
-        // Control characters, unprintable characters and lone surrogates.
         Some(_) | None => push_hex_escape(out, code),
     }
 }
 
-/// `\xhh`, `\uhhhh` or `\Uhhhhhhhh`, whichever is narrowest for `code`.
 fn push_hex_escape(out: &mut String, code: u32) {
     if code <= 0xff {
         write!(out, "\\x{code:02x}").unwrap_or_default();
@@ -102,12 +92,6 @@ fn push_hex_escape(out: &mut String, code: u32) {
     }
 }
 
-/// Ruff decodes a lone-surrogate escape such as `\ud800` to U+FFFD, where
-/// `CPython` keeps the surrogate.
-///
-/// Re-scans the literal's source (`literal`, with prefix and quotes) alongside
-/// ruff's decoded `value` and puts the surrogates back. Returns `None` if the two
-/// cannot be aligned.
 #[must_use]
 pub fn recover_surrogates(literal: &str, value: &str) -> Option<Vec<u32>> {
     let prefix_len = literal.find(['\'', '"'])?;
@@ -131,20 +115,14 @@ pub fn recover_surrogates(literal: &str, value: &str) -> Option<Vec<u32>> {
     Some(scan.out)
 }
 
-/// [`recover_surrogates`]' walk over a literal's body.
 struct SurrogateScan<'src> {
-    /// The literal's source between its quotes.
     body: &'src str,
-    /// The byte offset reached in `body`.
     index: usize,
-    /// Ruff's decoded characters still to be matched.
     decoded: Chars<'src>,
-    /// The code points recovered so far.
     out: Vec<u32>,
 }
 
 impl<'src> SurrogateScan<'src> {
-    /// A scan of `body` against ruff's decoded `value`, from the start.
     fn new(body: &'src str, value: &'src str) -> Self {
         Self {
             body,
@@ -154,37 +132,31 @@ impl<'src> SurrogateScan<'src> {
         }
     }
 
-    /// The byte at `index`, if any.
     fn byte_at(&self, index: usize) -> Option<u8> {
         self.body.as_bytes().get(index).copied()
     }
 
-    /// Moves `count` bytes on.
     const fn advance(&mut self, count: usize) {
         self.index = self.index.strict_add(count);
     }
 
-    /// Records the next decoded character as it is.
     fn take_decoded(&mut self) -> Option<()> {
         let character = self.decoded.next()?;
         self.out.push(u32::from(character));
         Some(())
     }
 
-    /// Reads one source character or escape sequence.
     fn step(&mut self) -> Option<()> {
         if self.byte_at(self.index) != Some(b'\\') {
             let character = self.body.get(self.index..)?.chars().next()?;
             self.advance(character.len_utf8());
             if character == '\r' && self.byte_at(self.index) == Some(b'\n') {
-                // CRLF is read as a single newline.
                 self.advance(1);
             }
             return self.take_decoded();
         }
         let escape = self.byte_at(self.index.strict_add(1))?;
         match escape {
-            // Line continuation: produces nothing.
             b'\n' => self.advance(2),
             b'\r' => {
                 self.advance(2);
@@ -213,8 +185,6 @@ impl<'src> SurrogateScan<'src> {
                 self.advance(2);
             }
             _ => {
-                // Unknown escape: the backslash is kept and the next character
-                // is read on its own.
                 self.take_decoded()?;
                 self.advance(1);
             }
@@ -222,14 +192,12 @@ impl<'src> SurrogateScan<'src> {
         Some(())
     }
 
-    /// Steps over one more digit of an octal escape, if there is one.
     fn skip_octal_digit(&mut self) {
         if matches!(self.byte_at(self.index), Some(b'0'..=b'7')) {
             self.advance(1);
         }
     }
 
-    /// A `\uXXXX` or `\UXXXXXXXX` escape: a surrogate is kept as written.
     fn unicode_escape(&mut self, escape: u8) -> Option<()> {
         let width: usize = if escape == b'u' { 4 } else { 8 };
         let digits_start = self.index.strict_add(2);
@@ -246,7 +214,6 @@ impl<'src> SurrogateScan<'src> {
     }
 }
 
-/// `repr(bytes)`.
 #[must_use]
 pub fn bytes_repr(value: &[u8]) -> String {
     let quote = if value.contains(&b'\'') && !value.contains(&b'"') {
@@ -276,7 +243,6 @@ pub fn bytes_repr(value: &[u8]) -> String {
     out
 }
 
-/// `repr(int)`: decimal, whatever the literal's base or underscores.
 #[must_use]
 pub fn int_repr(value: &Int) -> String {
     if let Some(small) = value.as_u64() {
@@ -290,11 +256,8 @@ pub fn int_repr(value: &Int) -> String {
     to_decimal(digits, radix)
 }
 
-/// Convert a digit string in `radix` to decimal, with arbitrary precision.
 fn to_decimal(digits: &str, radix: u32) -> String {
-    /// Each limb holds nine decimal digits.
     const BASE: u64 = 1_000_000_000;
-    // Little-endian limbs in base 10^9.
     let mut limbs: Vec<u64> = vec![0];
     for digit in digits.chars().filter_map(|digit| digit.to_digit(radix)) {
         let mut carry = u64::from(digit);
@@ -316,10 +279,7 @@ fn to_decimal(digits: &str, radix: u32) -> String {
     out
 }
 
-/// Shortest round-trip digits and the decimal point position (`decpt`), as in
-/// `_Py_dg_dtoa` mode 0: the value is `0.<digits> * 10**decpt`.
 fn shortest_digits(value: f64) -> (String, i16) {
-    // `{:e}` always writes `<mantissa>e<exponent>`.
     let formatted = format!("{:e}", value.abs());
     let (mantissa, exponent_text) = formatted.split_once('e').unwrap_or((&formatted, "0"));
     let digits: String = mantissa
@@ -330,7 +290,6 @@ fn shortest_digits(value: f64) -> (String, i16) {
     (digits, exponent.strict_add(1))
 }
 
-/// `PyOS_double_to_string(value, 'r', 0, flags)`; `add_dot_0` is `Py_DTSF_ADD_DOT_0`.
 fn float_to_string(value: f64, add_dot_0: bool) -> String {
     if value.is_nan() {
         return "nan".to_owned();
@@ -358,7 +317,6 @@ fn float_to_string(value: f64, add_dot_0: bool) -> String {
     format!("{sign}{body}")
 }
 
-/// `digits` with the point after the first digit and a signed, two-digit exponent.
 fn scientific(digits: &str, decpt: i16) -> String {
     let exponent = decpt.strict_sub(1);
     let mut chars = digits.chars();
@@ -373,13 +331,11 @@ fn scientific(digits: &str, decpt: i16) -> String {
     out
 }
 
-/// `_write_constant` for a float: `repr` with infinities replaced.
 #[must_use]
 pub fn constant_float(value: f64) -> String {
     substitute_infinities(&float_to_string(value, true))
 }
 
-/// `_write_constant` for a complex: `repr` with infinities replaced.
 #[must_use]
 pub fn constant_complex(real: f64, imag: f64) -> String {
     let repr = if real == 0.0_f64 && real.is_sign_positive() {
@@ -396,7 +352,6 @@ pub fn constant_complex(real: f64, imag: f64) -> String {
     substitute_infinities(&repr)
 }
 
-/// `repr` with `inf` and `nan` spelled as expressions that evaluate to them.
 fn substitute_infinities(repr: &str) -> String {
     repr.replace("inf", INFSTR)
         .replace("nan", &format!("({INFSTR}-{INFSTR})"))

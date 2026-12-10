@@ -1,9 +1,7 @@
-//! Port of `noprim_core.rules.primitive_parameter`.
 use crate::annotations::names_in_text;
 use crate::model::{CheckConfig, Owner, Preset, Site, Surface, Violation};
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM001: a parameter annotated with a denied primitive type.
 pub const PRIMITIVE_PARAMETER: Rule = Rule {
     code: "NOPRIM001",
     name: "primitive-parameter",
@@ -17,8 +15,6 @@ fn applies(site: &Site, config: &CheckConfig) -> bool {
     site.surface == Surface::Parameter && config.denied.matches(&site.names)
 }
 
-// A bare bool flag has no other spelling, so it is the one case with nothing to
-// recommend — and the one the typer exemption covers.
 fn has_an_alternative(violation: &Violation) -> bool {
     violation.owner == Owner::Typer && !names_in_text(&violation.annotation).are_only("bool")
 }

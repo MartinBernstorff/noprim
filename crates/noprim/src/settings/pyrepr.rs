@@ -1,84 +1,51 @@
-//! Python values as a parsed TOML document or a CLI override holds them, and their
-//! `repr`, which pydantic quotes in every validation error.
 use super::printable::NON_PRINTABLE;
 use crate::model::Preset;
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 
-/// A UTC offset in seconds, as `datetime.timezone` holds it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Offset(pub i32);
 
-/// A Python value of one of the types TOML and Typer produce.
 #[derive(Clone, Debug, PartialEq)]
 pub enum PyValue {
-    /// `None`.
     None,
-    /// A `bool`.
     Bool(bool),
-    /// Arbitrary precision, kept as Python's decimal `repr` ("-12", "0").
     Int(String),
-    /// A `float`.
     Float(f64),
-    /// A `str`.
     Str(String),
-    /// A `list`.
     List(Vec<Self>),
-    /// A `tuple`.
     Tuple(Vec<Self>),
-    /// Insertion-ordered, as a Python dict.
     Dict(Vec<(String, Self)>),
-    /// A `datetime.date`.
     Date {
-        /// The year.
         year: u32,
-        /// The month, 1 to 12.
         month: u32,
-        /// The day of the month.
         day: u32,
     },
-    /// A `datetime.datetime`, naive or with a fixed offset.
     DateTime {
-        /// The year.
         year: u32,
-        /// The month, 1 to 12.
         month: u32,
-        /// The day of the month.
         day: u32,
-        /// The hour, 0 to 23.
         hour: u32,
-        /// The minute.
         minute: u32,
-        /// The second.
         second: u32,
-        /// The microsecond.
         micros: u32,
-        /// The UTC offset; `None` for a naive datetime.
         tzinfo: Option<Offset>,
     },
-    /// A `datetime.time`.
     Time {
-        /// The hour, 0 to 23.
         hour: u32,
-        /// The minute.
         minute: u32,
-        /// The second.
         second: u32,
-        /// The microsecond.
         micros: u32,
     },
-    /// A `Preset` member, as Typer hands it over.
     Preset(Preset),
 }
 
 impl PyValue {
-    /// The `int` `value`.
     #[must_use]
     pub fn int(value: i64) -> Self {
         Self::Int(value.to_string())
     }
 
-    /// `type(value).__name__`.
     #[must_use]
     pub const fn type_name(&self) -> &'static str {
         match self {
@@ -97,7 +64,6 @@ impl PyValue {
         }
     }
 
-    /// `repr(value)`.
     #[must_use]
     pub fn repr(&self) -> String {
         let mut out = String::new();
@@ -141,7 +107,6 @@ impl PyValue {
         }
     }
 
-    /// `repr` of a `datetime` or `time`; nothing for any other value.
     fn write_clock_repr(&self, out: &mut String) {
         match self {
             Self::DateTime {
@@ -213,16 +178,14 @@ fn write_dict(entries: &[(String, PyValue)], out: &mut String) {
 }
 
 fn write_seconds(second: u32, micros: u32, out: &mut String) {
-    if micros != 0 {
-        write!(out, ", {second}, {micros}").unwrap_or_default();
-    } else if second != 0 {
-        write!(out, ", {second}").unwrap_or_default();
-    } else {
-        // Python leaves out a zero second and microsecond.
+    match (second, micros) {
+        (_, 1..) => write!(out, ", {second}, {micros}"),
+        (1.., 0) => write!(out, ", {second}"),
+        (0, 0) => Ok(()),
     }
+    .unwrap_or_default();
 }
 
-/// Seconds in a day, the unit `timedelta` normalises negative offsets by.
 const DAY: i32 = 86_400;
 
 fn timezone_repr(offset: Offset) -> String {
@@ -258,7 +221,6 @@ fn is_printable(character: char) -> bool {
         .is_err()
 }
 
-/// `repr(text)` for a `str`.
 #[must_use]
 pub fn str_repr(text: &str) -> String {
     let quote = if text.contains('\'') && !text.contains('"') {
@@ -290,8 +252,6 @@ pub fn str_repr(text: &str) -> String {
     out
 }
 
-/// The shortest round-tripping decimal digits of a finite, positive `value`, and the
-/// exponent of the first: `value == 0.DIGITS * 10**(exponent + 1)`.
 fn shortest_digits(value: f64) -> Option<(String, i32)> {
     let sci = format!("{value:e}");
     let (mantissa, exponent) = sci.split_once('e')?;
@@ -302,7 +262,6 @@ fn shortest_digits(value: f64) -> Option<(String, i32)> {
     Some((digits, exponent.parse().ok()?))
 }
 
-/// The digits with the decimal point `decpt` places in (`0.DIGITS * 10**decpt`).
 fn fixed_notation(digits: &str, decpt: i32) -> String {
     let point = match usize::try_from(decpt) {
         Ok(point) if point > 0 => point,
@@ -320,7 +279,6 @@ fn fixed_notation(digits: &str, decpt: i32) -> String {
     }
 }
 
-/// The digits as `D.DDDe±XX`, with `exponent` the power of ten of the first.
 fn scientific_notation(digits: &str, exponent: i32) -> String {
     let (first, rest) = digits.split_at_checked(1).unwrap_or((digits, ""));
     let mantissa = if rest.is_empty() {
@@ -332,8 +290,6 @@ fn scientific_notation(digits: &str, exponent: i32) -> String {
     format!("{mantissa}e{exp_sign}{:02}", exponent.unsigned_abs())
 }
 
-/// `repr(value)` for a `float`: the shortest round-tripping digits, in fixed
-/// notation for exponents in [-4, 16) and scientific otherwise.
 #[must_use]
 pub fn float_repr(value: f64) -> String {
     if value.is_nan() {
@@ -350,12 +306,10 @@ pub fn float_repr(value: f64) -> String {
         }
         .to_owned();
     }
-    // `LowerExp` always writes a mantissa and an integer exponent.
     let Some((digits, exponent)) = shortest_digits(value.abs()) else {
         return value.to_string();
     };
     let sign = if value < 0.0_f64 { "-" } else { "" };
-    // Python's decpt: the value is 0.DIGITS * 10**decpt.
     let decpt = exponent.strict_add(1);
     let body = if (-3_i32..=16_i32).contains(&decpt) {
         fixed_notation(&digits, decpt)
@@ -365,8 +319,6 @@ pub fn float_repr(value: f64) -> String {
     format!("{sign}{body}")
 }
 
-/// pydantic-core's `input_value` rendering: a repr over 50 bytes keeps at most its
-/// first 25 and last 24 bytes, cut at character boundaries, around "...".
 #[must_use]
 pub fn truncated(repr: &str) -> String {
     if repr.len() <= 50 {
@@ -393,7 +345,6 @@ mod tests {
             (1.5e-5_f64, "1.5e-05"),
             (0.0001_f64, "0.0001"),
             (123_456_789.123_456_789_f64, "123456789.12345679"),
-            // 1 / 3.
             (0.333_333_333_333_333_3_f64, "0.3333333333333333"),
             (1e301_f64, "1e+301"),
             (-2.5_f64, "-2.5"),

@@ -47,7 +47,6 @@ macro_use_extern_crate = "deny"
 meta_variable_misuse = "deny"
 missing_copy_implementations = "deny"
 missing_debug_implementations = "deny"
-missing_docs = "deny"
 missing_unsafe_on_extern = "deny"
 redundant_imports = "deny"
 redundant_lifetimes = "deny"
@@ -77,7 +76,7 @@ unused_crate_dependencies = "allow"
 # ---------------------------------------------------------------------------
 [workspace.lints.rustdoc]
 all = { level = "deny", priority = -1 }
-missing_crate_level_docs = "deny"
+missing_crate_level_docs = "allow"
 private_doc_tests = "deny"
 unescaped_backticks = "deny"
 
@@ -121,6 +120,11 @@ arbitrary_source_item_ordering = "allow"   # forces alphabetical item order, not
 std_instead_of_alloc = "allow"       # only meaningful for no_std crates
 exhaustive_enums = "allow"           # enable both for published libraries (forces #[non_exhaustive])
 exhaustive_structs = "allow"
+
+# --- Comments are banned in Rust code (ci-support/check_no_comments.py), so docs are too
+missing_docs_in_private_items = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
 
 # Duplicate dependency versions are often impossible to fix. cargo-deny
 # handles them with an explicit, reviewable skip list (deny.toml).

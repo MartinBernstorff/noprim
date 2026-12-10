@@ -1,5 +1,3 @@
-//! Ports of `noprim_core/test_settings.py` and `noprim_io/test_settings.py`, and the
-//! oracle corpora `oracle/generate.py` records from the Python implementation.
 use super::*;
 use crate::model::{Qualname, RuleCode};
 use core::sync::atomic::{AtomicUsize, Ordering};
@@ -44,8 +42,6 @@ fn all_rules() -> BTreeSet<RuleCode> {
     .map(code)
     .into()
 }
-
-// ---------------------------------------------------------------- core
 
 #[test]
 fn defaults_resolve_to_the_default_deny_list() {
@@ -446,8 +442,6 @@ fn fields_follow_declaration_order() {
     assert_eq!(fields[13].0, "per_path");
 }
 
-// ---------------------------------------------------------------- io
-
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 struct TempDir(PathBuf);
@@ -456,7 +450,6 @@ impl TempDir {
     fn new() -> Self {
         let n = COUNTER.fetch_add(1, Ordering::SeqCst);
         let path = temp_dir().join(format!("noprim-settings-{}-{n}", process_id()));
-        // Left over from an earlier run, if anything.
         remove_dir_all(&path).unwrap_or_default();
         create_dir_all(&path).unwrap();
         Self(canonicalize(&path).unwrap())
@@ -480,7 +473,6 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        // Best effort: a leftover temp directory is harmless.
         remove_dir_all(&self.0).unwrap_or_default();
     }
 }
@@ -588,7 +580,6 @@ fn globs_are_anchored_at_the_directory_holding_the_config() {
             .0
             .contains("str")
     );
-    // A file outside the anchor matches no override.
     assert_eq!(
         loaded.relative(&SourceFile(PathBuf::from("/elsewhere/legacy/a.py"))),
         ""
@@ -635,7 +626,7 @@ fn an_unreadable_config_is_an_os_error() {
     let file = root.0.join("pyproject.toml");
     set_permissions(&file, Permissions::from_mode(0o000)).unwrap();
     if read_file(&file).is_ok() {
-        return; // Running as root: permissions are not enforced.
+        return;
     }
     assert_eq!(
         load_settings(&root.0).unwrap_err().0,
@@ -643,9 +634,6 @@ fn an_unreadable_config_is_an_os_error() {
     );
 }
 
-// ---------------------------------------------------------------- oracle corpora
-
-/// The oracle corpus `oracle/<name>.json`.
 fn corpus(name: &str) -> Vec<Json> {
     let path = format!(
         "{}/src/settings/oracle/{name}.json",

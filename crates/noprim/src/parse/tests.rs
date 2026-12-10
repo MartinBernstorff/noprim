@@ -1,9 +1,3 @@
-//! Fixture tests against `CPython` 3.13, recorded by `tests/parse_fixtures/generate.py`.
-//!
-//! Acceptance must agree on every case. Line/offset/msg must agree on every case except
-//! those listed in `known_gaps.json`, and that list must stay exact, so both a
-//! regression and an unrecorded improvement fail the test.
-
 use core::cmp::Reverse;
 use core::fmt::Write as _;
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,8 +14,6 @@ use super::tokenizer::tokenize;
 use super::warnings::{Action, Policy};
 use super::{SyntaxFailure, cpython_verdict, decode_source, errors, module, on_parser_stack};
 
-/// A recorded fixture under `tests/parse_fixtures/`, read when the test runs (the
-/// syntax corpus is too large to compile in).
 fn fixture(name: &str) -> String {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/parse_fixtures")
@@ -29,7 +21,6 @@ fn fixture(name: &str) -> String {
     read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
 }
 
-/// A recorded `SyntaxError` as `[line, column, msg]`, or `None` where `CPython` accepts.
 fn expected_of(value: &Value) -> Option<SyntaxFailure> {
     value.as_array().map(|fields| failure_of(fields))
 }
@@ -44,7 +35,6 @@ fn failure_of(fields: &[Value]) -> SyntaxFailure {
     }
 }
 
-/// Group `CPython` messages into families for reporting, by stripping the variable parts.
 fn family(msg: &str) -> String {
     let mut out = String::new();
     let mut in_quote = false;
@@ -69,8 +59,6 @@ fn family(msg: &str) -> String {
     out
 }
 
-/// `CPython`'s verdict on `source` as this port reaches it: the grammar's own verdict,
-/// without `module`'s ruff shortcut, wherever the two differ from the recording.
 fn verdict_of(source: &str, expected: Option<&SyntaxFailure>) -> Option<SyntaxFailure> {
     let shortcut = module(source).err();
     let full = cpython_verdict(source);
@@ -81,7 +69,6 @@ fn verdict_of(source: &str, expected: Option<&SyntaxFailure>) -> Option<SyntaxFa
     }
 }
 
-/// A case where this port's verdict differs from `CPython`'s.
 #[derive(Debug)]
 struct Mismatch {
     family: String,
@@ -91,13 +78,11 @@ struct Mismatch {
 }
 
 impl Mismatch {
-    /// Whether the port accepts where `CPython` rejects, or the other way round.
     const fn in_acceptance(&self) -> bool {
         self.actual.is_some() != self.expected.is_some()
     }
 }
 
-/// Matches and mismatches over the syntax corpus, by category and message family.
 #[derive(Default)]
 struct Tally {
     mismatches: Vec<Mismatch>,
@@ -106,7 +91,6 @@ struct Tally {
 }
 
 impl Tally {
-    /// Every case of the syntax corpus, compared.
     fn over(cases: &[Value]) -> Self {
         let mut tally = Self::default();
         for case in cases {
@@ -147,7 +131,6 @@ impl Tally {
         }
     }
 
-    /// The sources whose verdict differs in any detail.
     fn detail_mismatches(&self) -> BTreeSet<String> {
         self.mismatches
             .iter()
@@ -172,7 +155,6 @@ impl Tally {
 
 #[test]
 fn parse_matches_cpython_on_fixtures() {
-    // NOPRIM_SYNTAX_FIXTURE swaps in a larger, uncommitted corpus for exploration.
     let external = env::var("NOPRIM_SYNTAX_FIXTURE").ok();
     let cases: Vec<Value> =
         serde_json::from_str(&corpus("NOPRIM_SYNTAX_FIXTURE", "syntax.json")).expect("syntax.json");
@@ -233,20 +215,15 @@ fn parse_matches_cpython_on_fixtures() {
     );
 }
 
-/// The options `module` parses with.
 fn module_options() -> ParseOptions {
     ParseOptions::from(Mode::Module).with_target_version(PythonVersion::PY313)
 }
 
-/// The entries `tree_oracle.py` wrote to `NOPRIM_TREE_ORACLE`.
 fn tree_oracle() -> Vec<Value> {
     let path = env::var("NOPRIM_TREE_ORACLE").expect("NOPRIM_TREE_ORACLE");
     serde_json::from_str(&read_to_string(path).expect("oracle file")).expect("json")
 }
 
-/// Replays `tree_oracle.py`'s output, e.g. over `.venv/lib/python3.13/site-packages`:
-/// `NOPRIM_TREE_ORACLE=/tmp/tree.json cargo test --release -p noprim --lib parse -- --ignored`.
-/// Also checks that ruff builds a tree without errors wherever `CPython` accepts.
 #[test]
 #[ignore = "needs NOPRIM_TREE_ORACLE from tests/parse_fixtures/tree_oracle.py"]
 fn parse_matches_cpython_on_tree() {
@@ -280,18 +257,19 @@ fn parse_matches_cpython_on_tree() {
                 ));
             }
         }
-        if actual.is_some() != expected.is_some() {
-            failures.push(format!(
+        let mismatch = if actual.is_some() != expected.is_some() {
+            Some(format!(
                 "{file}: acceptance expected {expected:?} actual {actual:?}"
-            ));
+            ))
         } else if actual != expected {
             detail = detail.strict_add(1);
-            failures.push(format!(
+            Some(format!(
                 "{file}: detail expected {expected:?} actual {actual:?}"
-            ));
+            ))
         } else {
-            // Agrees with CPython on both acceptance and detail.
-        }
+            None
+        };
+        failures.extend(mismatch);
     }
     eprintln!(
         "{} files ({accepted} accepted, {rejected} rejected) in {:?}; {detail} detail mismatches, \
@@ -366,7 +344,6 @@ fn parse_timing_on_tree() {
     eprintln!("ruff {:?}", ruff_started.elapsed());
 }
 
-/// The warnings recorded for one source, as (line, message).
 fn recorded_warnings(recorded: Option<&Value>) -> Vec<(u32, String)> {
     recorded
         .map(|entry| {
@@ -385,7 +362,6 @@ fn recorded_warnings(recorded: Option<&Value>) -> Vec<(u32, String)> {
         .unwrap_or_default()
 }
 
-/// A corpus from `var` when it is set, else the committed fixture `name`.
 fn corpus(var: &str, name: &str) -> String {
     env::var(var).map_or_else(
         |_unset| fixture(name),
@@ -393,11 +369,8 @@ fn corpus(var: &str, name: &str) -> String {
     )
 }
 
-/// `SyntaxWarnings`, in order, for every fixture source, and the verdict when the
-/// filters turn them into errors (`-W error`), both recorded from `CPython`.
 #[test]
 fn warnings_match_cpython_on_fixtures() {
-    // NOPRIM_SYNTAX_FIXTURE / NOPRIM_WARNINGS_FIXTURE swap in larger, uncommitted corpora.
     let cases: Vec<Value> =
         serde_json::from_str(&corpus("NOPRIM_SYNTAX_FIXTURE", "syntax.json")).expect("syntax.json");
     let warned: Map<String, Value> =

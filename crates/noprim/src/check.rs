@@ -1,9 +1,3 @@
-//! OWNER: agent G. Port of `noprim_io.check`.
-//!
-//! Python deduplicates the walked files with a `set`, so its report order follows
-//! string hashing and changes from run to run; this port keeps the first occurrence
-//! in walk order instead, which is one of the orders Python can produce. The text
-//! output sorts its diagnostics, so only `--output-format json` can tell.
 pub mod pyos;
 
 use crate::checker::check_source;
@@ -28,20 +22,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 
-/// `check_paths(CheckPaths(paths), DiscoveryConfig(settings=settings))`.
-///
-/// # Errors
-///
-/// `str(error)` of the `OSError`/`ValidationError` main.py catches.
 pub fn run(paths: &[PathBuf], settings: &LoadedSettings) -> Result<CheckReport, String> {
     let files = files_to_check(paths, settings)?;
     let reports = in_parallel(&files, |file| check_one(file, settings));
     let mut report = CheckReport::default();
-    // The first failure in walk order is the one raised; later files never ran.
     for outcome in reports {
         let (one, warned) = outcome?;
-        // Python prints SyntaxWarnings as `ast.parse` raises them, file by file, before
-        // anything the CLI itself prints.
         for (filename, warnings) in warned {
             print_warnings(&filename, &warnings);
         }
@@ -53,7 +39,6 @@ pub fn run(paths: &[PathBuf], settings: &LoadedSettings) -> Result<CheckReport, 
     Ok(report)
 }
 
-/// `map`, over threads, keeping the input order.
 fn in_parallel<T, R, W>(items: &[T], work: W) -> Vec<R>
 where
     T: Sync,
@@ -84,7 +69,6 @@ where
     done.into_iter().map(|(_, result)| result).collect()
 }
 
-/// One worker's share of `in_parallel`: claims items until none are left.
 fn claim_all<T, R, W>(items: &[T], next: &AtomicUsize, work: &W) -> Vec<(usize, R)>
 where
     W: Fn(&T) -> R,
@@ -99,10 +83,8 @@ where
     }
 }
 
-/// The `SyntaxWarnings` a file raised, per the filename they were raised under.
 type Warned = Vec<(String, Vec<SyntaxWarning>)>;
 
-/// Checks one file: its report, and the warnings parsing it raised.
 fn check_one(
     file: &SourceFile,
     settings: &LoadedSettings,
@@ -132,7 +114,6 @@ fn check_one(
     });
     let mut warned = vec![(filename.0.clone(), warnings)];
     if checked.is_ok() {
-        // Python then tokenizes the source again to read its suppression comments.
         warned.push((TOKENIZE_FILENAME.to_owned(), tokenize_warnings(&source)));
     }
     let report = match checked {
@@ -151,7 +132,6 @@ fn check_one(
     Ok((report, warned))
 }
 
-/// Every Python source under `paths`, deduplicated, in walk order.
 fn files_to_check(paths: &[PathBuf], settings: &LoadedSettings) -> Result<Vec<SourceFile>, String> {
     let mut found = Vec::new();
     for spelled in paths {
@@ -172,19 +152,13 @@ fn files_to_check(paths: &[PathBuf], settings: &LoadedSettings) -> Result<Vec<So
         .collect())
 }
 
-/// A gitignore-syntax spec, matched against paths relative to its anchor.
 struct AnchoredSpec {
-    /// The directory the patterns are relative to.
     anchor: PathBuf,
-    /// The compiled patterns.
     spec: PathSpec,
 }
 
 impl AnchoredSpec {
-    /// Whether `entry` is ignored by this spec.
     fn matches(&self, entry: &Path) -> bool {
-        // Entries keep the spelling the caller typed, so both sides need the same
-        // form before one can be expressed relative to the other.
         let target = absolute(entry);
         let anchor = absolute(&self.anchor);
         let Ok(relative) = target.strip_prefix(&anchor) else {
@@ -196,10 +170,8 @@ impl AnchoredSpec {
     }
 }
 
-/// The specs in force in a directory.
 type Specs = Vec<Arc<AnchoredSpec>>;
 
-/// `patterns` anchored at `anchor`; nothing when there are none.
 fn spec_anchored_at(anchor: &Path, patterns: &[String]) -> Specs {
     if patterns.is_empty() {
         return Vec::new();
@@ -210,11 +182,8 @@ fn spec_anchored_at(anchor: &Path, patterns: &[String]) -> Specs {
     })]
 }
 
-/// The `.gitignore` in `directory`, if it has one.
 fn gitignore_at(directory: &Path) -> Result<Specs, String> {
     let gitignore = pure_path(&directory.join(".gitignore"));
-    // `Path.is_file()` only swallows ENOENT, ENOTDIR, EBADF and ELOOP; anything else,
-    // such as EACCES inside an unreadable directory, propagates as an OSError.
     match metadata(&gitignore) {
         Ok(found) if found.is_file() => {}
         Ok(_) => return Ok(Vec::new()),
@@ -229,7 +198,6 @@ fn gitignore_at(directory: &Path) -> Result<Specs, String> {
         Err(error) => return Err(os_error(&error, &gitignore)),
     }
     let bytes = read(&gitignore).map_err(|error| os_error(&error, &gitignore))?;
-    // Python lets this UnicodeDecodeError escape main.py as a traceback.
     let text = decode_source(&bytes).map_err(|reason| {
         format!(
             "'utf-8' codec can't decode {}: {reason}",
@@ -239,17 +207,14 @@ fn gitignore_at(directory: &Path) -> Result<Specs, String> {
     Ok(spec_anchored_at(directory, &splitlines(&text)))
 }
 
-/// The directories from `root` down to `start`'s parent, `start` itself excluded.
 fn ancestors_below(root: &Path, start: &Path) -> Vec<PathBuf> {
     let lineage = ancestry(start);
     let Some(index) = lineage.iter().position(|ancestor| ancestor == root) else {
         return Vec::new();
     };
-    // `lineage` starts at `start`, so its entries 1 through `index` are the ones wanted.
     lineage.into_iter().skip(1).take(index).rev().collect()
 }
 
-/// Every Python source under `directory`, honouring every applicable ignore.
 fn walk(directory: &Path, settings: &LoadedSettings) -> Result<Vec<PathBuf>, String> {
     let root = repo_root(directory).unwrap_or_else(|| directory.to_path_buf());
     let mut inherited = Vec::new();
@@ -262,7 +227,6 @@ fn walk(directory: &Path, settings: &LoadedSettings) -> Result<Vec<PathBuf>, Str
     files_under(directory, &inherited)
 }
 
-/// `sorted(directory.iterdir())`.
 fn entries_of(directory: &Path) -> Result<Vec<PathBuf>, String> {
     let listing = read_dir(directory).map_err(|error| os_error(&error, directory))?;
     let mut names = Vec::new();
@@ -280,7 +244,6 @@ fn entries_of(directory: &Path) -> Result<Vec<PathBuf>, String> {
         .collect())
 }
 
-/// The Python sources directly in `directory`, then those in its subdirectories.
 fn files_under(directory: &Path, inherited: &Specs) -> Result<Vec<PathBuf>, String> {
     let mut specs = inherited.clone();
     specs.extend(gitignore_at(directory)?);
@@ -288,15 +251,12 @@ fn files_under(directory: &Path, inherited: &Specs) -> Result<Vec<PathBuf>, Stri
         .into_iter()
         .filter(|entry| !specs.iter().any(|spec| spec.matches(entry)))
         .collect();
-    // Symlinked directories are listed but never descended: they can loop, and what
-    // they point at is walked (or deliberately not) where it lives.
     let children: Vec<&PathBuf> = entries
         .iter()
         .filter(|entry| entry.is_dir() && !entry.is_symlink())
         .collect();
     let mut nested = Vec::new();
     for child in children {
-        // A directory can vanish between being listed and being walked.
         existing_directory(child)?;
         nested.extend(files_under(child, &specs)?);
     }

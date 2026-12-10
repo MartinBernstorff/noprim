@@ -1,5 +1,3 @@
-//! Port of `noprim_io/test_check.py`, plus the walk-order and error-text guarantees
-//! the Python suite leaves implicit.
 use super::run as check_paths;
 use crate::model::{CheckReport, SuppressionReason, Violation};
 use crate::settings::{LoadedSettings, Settings};
@@ -14,8 +12,6 @@ use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::process;
 
-/// A fresh directory, resolved so it reads the same however it is reached, and
-/// removed on drop.
 #[derive(Debug)]
 pub struct TempDir(pub PathBuf);
 
@@ -26,17 +22,11 @@ impl Default for TempDir {
 }
 
 impl TempDir {
-    /// A directory under the system temporary directory.
     #[must_use]
     pub fn new() -> Self {
         Self::under(&temp_dir())
     }
 
-    /// A directory under `parent`, which may be relative.
-    ///
-    /// # Panics
-    ///
-    /// When the directory cannot be created.
     #[must_use]
     pub fn under(parent: &Path) -> Self {
         static COUNTER: AtomicUsize = AtomicUsize::new(0);
@@ -54,7 +44,6 @@ impl TempDir {
         })
     }
 
-    /// The directory.
     #[must_use]
     pub fn path(&self) -> &Path {
         &self.0
@@ -63,16 +52,10 @@ impl TempDir {
 
 impl Drop for TempDir {
     fn drop(&mut self) {
-        // Best effort: a directory a test made unreadable may refuse to go.
         remove_dir_all(&self.0).unwrap_or_default();
     }
 }
 
-/// Writes `text` to `path`.
-///
-/// # Panics
-///
-/// When the file cannot be written.
 pub fn write(path: &Path, text: &str) {
     write_file(path, text).unwrap();
 }
@@ -362,7 +345,6 @@ fn exclude_globs_without_a_config_anchor_at_the_repo_root() {
 
 #[test]
 fn a_directory_pattern_matches_a_symlinked_directory_too() {
-    // `is_dir()` follows the link, so the entry is matched with its trailing "/".
     let tmp = TempDir::new();
     let outside = tmp.path().join("outside");
     create_dir_all(&outside).unwrap();
@@ -527,8 +509,6 @@ fn walks_a_directory_s_files_before_its_subdirectories() {
 
 #[test]
 fn keeps_the_first_of_two_spellings_of_one_file_and_the_spelling_itself() {
-    // Relative to the crate, which is where cargo runs tests. Named, not walked: the
-    // repo's .gitignore ignores the target directory.
     let tmp = TempDir::under(Path::new("../../target"));
     let relative = tmp.path().to_path_buf();
     write(&relative.join("a.py"), "");
@@ -552,7 +532,7 @@ fn an_unreadable_file_fails_the_run_with_python_s_os_error() {
     write(&secret, "");
     set_permissions(&secret, Permissions::from_mode(0o000)).unwrap();
     if read(&secret).is_ok() {
-        return; // Running as root: nothing is unreadable.
+        return;
     }
 
     let error = check_paths(slice::from_ref(&tmp.0), &LoadedSettings::empty()).unwrap_err();
@@ -578,7 +558,6 @@ fn an_unlistable_directory_fails_the_run_on_its_gitignore_as_python_does() {
 
     assert_eq!(
         result.unwrap_err(),
-        // `Path.is_file()` on `locked/.gitignore` raises before `iterdir` is reached.
         format!(
             "[Errno 13] Permission denied: '{}'",
             locked.join(".gitignore").display()
@@ -588,7 +567,6 @@ fn an_unlistable_directory_fails_the_run_on_its_gitignore_as_python_does() {
 
 #[test]
 fn a_file_vanishing_before_it_is_read_fails_with_python_s_os_error() {
-    // What `read_text` raises for a named file that is not there.
     let tmp = TempDir::new();
     let gone = tmp.path().join("gone.py");
 

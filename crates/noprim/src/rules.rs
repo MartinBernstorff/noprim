@@ -1,7 +1,3 @@
-//! OWNER: agent B. Port of `noprim_core.rules` (registry, presets, selection, rules).
-//!
-//! `Preset`, `RuleCode`, `Selector` and `Selection` live in `model.rs`; this module is
-//! the registry (`noprim_core.rules.registry`) and one file per rule.
 pub mod predicate_return;
 pub mod primitive_attribute;
 pub mod primitive_parameter;
@@ -15,7 +11,6 @@ use crate::model::{Preset, RuleCode, Selection, Selector, Violation};
 use core::slice;
 pub use rule::Rule;
 
-/// Registry order is the order rules fire in at one site, so it is output order.
 pub static RULES: [Rule; 7] = [
     primitive_parameter::PRIMITIVE_PARAMETER,
     primitive_return::PRIMITIVE_RETURN,
@@ -26,7 +21,6 @@ pub static RULES: [Rule; 7] = [
     predicate_return::PREDICATE_RETURN,
 ];
 
-/// `UnknownSelectorError` text.
 fn unknown_selectors(selectors: &[&Selector]) -> String {
     let spelled: Vec<&str> = selectors
         .iter()
@@ -35,11 +29,6 @@ fn unknown_selectors(selectors: &[&Selector]) -> String {
     format!("no rule matches: {}", spelled.join(", "))
 }
 
-/// Port of `rule_for`.
-///
-/// # Errors
-///
-/// The `UnknownRuleCodeError` message, when no rule owns `code`.
 pub fn rule_for(code: &RuleCode) -> Result<&'static Rule, String> {
     RULES
         .iter()
@@ -51,7 +40,6 @@ fn selection_of(members: impl Iterator<Item = &'static Rule>) -> Selection {
     Selection(members.map(Rule::code).collect())
 }
 
-/// The rules the `core` preset turns on.
 #[must_use]
 pub fn core_selection() -> Selection {
     selection_of(
@@ -61,13 +49,11 @@ pub fn core_selection() -> Selection {
     )
 }
 
-/// The rules the `all` preset turns on: every rule in some preset.
 #[must_use]
 pub fn all_selection() -> Selection {
     selection_of(RULES.iter().filter(|rule| rule.in_preset.is_some()))
 }
 
-/// The rules `preset` turns on.
 #[must_use]
 pub fn preset_selection(preset: Preset) -> Selection {
     match preset {
@@ -88,14 +74,6 @@ fn selected(selectors: &[Selector]) -> Selection {
     )
 }
 
-/// Port of `validate_selectors`.
-///
-/// A selector that names no rule is a typo, and silently doing nothing is the failure
-/// this validation exists to prevent.
-///
-/// # Errors
-///
-/// The `UnknownSelectorError` message naming every selector that matches no rule.
 pub fn validate_selectors(selectors: &[Selector]) -> Result<(), String> {
     let unknown: Vec<&Selector> = selectors
         .iter()
@@ -108,11 +86,6 @@ pub fn validate_selectors(selectors: &[Selector]) -> Result<(), String> {
     }
 }
 
-/// Port of `registry.selection`.
-///
-/// # Errors
-///
-/// The `UnknownSelectorError` message, e.g. "no rule matches: NOPRIM999".
 pub fn selection(
     preset: Preset,
     select: Option<&[Selector]>,
@@ -136,10 +109,6 @@ pub fn selection(
     ))
 }
 
-/// The message a rule words for a violation (`Rule.message`).
-///
-/// Python raises `UnknownRuleCodeError` for a code no rule owns; every violation is
-/// stamped by a registered rule, so that cannot happen, and the generic wording stands in.
 #[must_use]
 pub fn message(violation: &Violation) -> String {
     rule_for(&violation.code).map_or_else(
@@ -330,7 +299,6 @@ mod tests {
 
     #[test]
     fn every_unknown_selector_of_the_first_bad_group_is_named() {
-        // extend is validated before ignore, and both before select.
         assert_eq!(
             selection(
                 Preset::Core,

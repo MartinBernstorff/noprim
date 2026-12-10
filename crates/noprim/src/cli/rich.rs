@@ -1,27 +1,15 @@
-//! The slice of `rich` (15.0.0) that Typer's help and error output goes through.
-//!
-//! Styled text with spans, word wrapping, padding, alignment, tables, columns and
-//! panels, rendered to segments and then to a string. Each function mirrors the rich
-//! method of the same name; the layout arithmetic is copied, not approximated, because
-//! byte-for-byte output depends on it.
 use core::cmp::Ordering;
 use core::fmt::Write as _;
 use core::{iter, mem};
 use std::collections::BTreeMap;
 use unicode_width::UnicodeWidthChar as _;
 
-// ------------------------------------------------------------------------ style
-
-/// A colour rich can set: the terminal's default, or one of the standard sixteen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Color {
-    /// `default`: whatever the terminal uses.
     Default,
-    /// 0-15, the standard palette.
     Standard(u8),
 }
 
-/// A non-null rich `Style`. The null style is `None` wherever an `Option<Style>` is used.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Style {
     attributes: u16,
@@ -30,7 +18,6 @@ pub struct Style {
     bgcolor: Option<Color>,
 }
 
-/// Each attribute word and the bit it sets, as rich's `STYLE_ATTRIBUTES` lists them.
 const ATTRIBUTE_NAMES: [(&str, u16); 22] = [
     ("dim", 0x0002),
     ("d", 0x0002),
@@ -56,7 +43,6 @@ const ATTRIBUTE_NAMES: [(&str, u16); 22] = [
     ("o", 0x1000),
 ];
 
-/// The SGR parameter of each attribute bit, in bit order.
 const SGR: [(u16, &str); 13] = [
     (0x0001, "1"),
     (0x0002, "2"),
@@ -73,12 +59,10 @@ const SGR: [(u16, &str); 13] = [
     (0x1000, "53"),
 ];
 
-/// The standard colour names, in palette order.
 const COLOR_NAMES: [&str; 8] = [
     "black", "red", "green", "yellow", "blue", "magenta", "cyan", "white",
 ];
 
-/// The palette index of a standard colour name.
 fn color_index(name: &str) -> Option<u8> {
     COLOR_NAMES
         .iter()
@@ -87,7 +71,6 @@ fn color_index(name: &str) -> Option<u8> {
         .map(|(_, index)| index)
 }
 
-/// `Color.parse`, for the names, `bright_` names and `color(n)` below 16.
 fn parse_color(word: &str) -> Option<Color> {
     if word == "default" {
         return Some(Color::Default);
@@ -105,7 +88,6 @@ fn parse_color(word: &str) -> Option<Color> {
         .map(Color::Standard)
 }
 
-/// The SGR parameter that selects `color`, given the code of black and of bright black.
 fn color_code(color: Color, default: &str, normal: u8, bright: u8) -> String {
     match color {
         Color::Default => default.to_owned(),
@@ -115,8 +97,6 @@ fn color_code(color: Color, default: &str, normal: u8, bright: u8) -> String {
 }
 
 impl Style {
-    /// `Style.parse`, for the words this CLI can meet. `Err` is a syntax error; `Ok(None)`
-    /// is the null style.
     fn parse(definition: &str) -> Result<Option<Self>, ()> {
         let normalized = definition.trim().to_lowercase();
         if normalized == "none" || normalized.is_empty() {
@@ -145,12 +125,10 @@ impl Style {
         Ok(Some(style))
     }
 
-    /// The style `definition` names, or `None` for the null style or a syntax error.
     fn parsed(definition: &str) -> Option<Self> {
         Self::parse(definition).ok().flatten()
     }
 
-    /// The `;`-joined SGR parameters that switch this style on.
     fn ansi_codes(self) -> String {
         let attributes = self.attributes & self.set_attributes;
         let mut sgr: Vec<String> = SGR
@@ -167,7 +145,6 @@ impl Style {
         sgr.join(";")
     }
 
-    /// The same style with both colours removed, as `NO_COLOR` renders it.
     const fn without_color(self) -> Self {
         Self {
             color: None,
@@ -177,7 +154,6 @@ impl Style {
     }
 }
 
-/// The bit an attribute word sets.
 fn attribute_bit(word: &str) -> Option<u16> {
     ATTRIBUTE_NAMES
         .iter()
@@ -185,7 +161,6 @@ fn attribute_bit(word: &str) -> Option<u16> {
         .map(|(_, bit)| *bit)
 }
 
-/// `Style.__add__`, lifted over the null style.
 #[must_use]
 pub fn add(base: Option<Style>, over: Option<Style>) -> Option<Style> {
     match (base, over) {
@@ -203,7 +178,6 @@ pub fn add(base: Option<Style>, over: Option<Style>) -> Option<Style> {
     }
 }
 
-/// `console.get_style(name)`: Typer's theme first, then a style definition.
 #[must_use]
 pub fn get_style(name: &str) -> Option<Style> {
     let definition = match name {
@@ -219,9 +193,6 @@ pub fn get_style(name: &str) -> Option<Style> {
     Style::parsed(definition)
 }
 
-// ------------------------------------------------------------------------ cells
-
-/// `rich.cells.get_character_cell_size`: how many terminal cells `character` takes.
 #[must_use]
 pub fn char_width(character: char) -> usize {
     if character < ' ' || ('\u{7f}'..'\u{a0}').contains(&character) {
@@ -230,19 +201,16 @@ pub fn char_width(character: char) -> usize {
     character.width().unwrap_or(0)
 }
 
-/// `rich.cells.cell_len` of a character slice.
 #[must_use]
 pub fn cell_len(text: &[char]) -> usize {
     text.iter().map(|character| char_width(*character)).sum()
 }
 
-/// `rich.cells.cell_len` of a string.
 #[must_use]
 pub fn str_cell_len(text: &str) -> usize {
     text.chars().map(char_width).sum()
 }
 
-/// `rich.cells.set_cell_size`: crop or pad `text` to exactly `total` cells.
 fn set_cell_size(text: &[char], total: usize) -> Vec<char> {
     let mut out = Vec::new();
     let mut size = 0_usize;
@@ -258,7 +226,6 @@ fn set_cell_size(text: &[char], total: usize) -> Vec<char> {
     out
 }
 
-/// `rich.cells.chop_cells`: `text` broken into lines of at most `width` cells.
 fn chop_cells(text: &[char], width: usize) -> Vec<Vec<char>> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
@@ -278,19 +245,16 @@ fn chop_cells(text: &[char], width: usize) -> Vec<Vec<char>> {
     lines
 }
 
-/// Python's `str.isspace`, which `\s` follows.
 #[must_use]
 pub fn py_isspace(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
 
-/// Python's `\w`.
 #[must_use]
 pub fn py_word(character: char) -> bool {
     character.is_alphanumeric() || character == '_'
 }
 
-/// Whether `str.splitlines` breaks at `character`.
 const fn is_line_break(character: char) -> bool {
     matches!(
         character,
@@ -306,7 +270,6 @@ const fn is_line_break(character: char) -> bool {
     )
 }
 
-/// The end of the run of characters from `start` that satisfy `keep`.
 fn run_end(text: &[char], start: usize, keep: fn(char) -> bool) -> usize {
     text.get(start..).map_or(start, |rest| {
         start.strict_add(
@@ -317,7 +280,6 @@ fn run_end(text: &[char], start: usize, keep: fn(char) -> bool) -> usize {
     })
 }
 
-/// `rich._wrap.divide_line`'s state: where lines break, and how full the current one is.
 struct LineDivider {
     width: usize,
     fold: bool,
@@ -326,7 +288,6 @@ struct LineDivider {
 }
 
 impl LineDivider {
-    /// Places the word at `start`, whose non-space part is `word_length` cells wide.
     fn place(&mut self, word: &[char], start: usize, word_length: usize) {
         if self.cell_offset.strict_add(word_length) <= self.width {
             self.cell_offset = self.cell_offset.strict_add(cell_len(word));
@@ -347,7 +308,6 @@ impl LineDivider {
         }
     }
 
-    /// Breaks a word wider than the line into line-sized pieces.
     fn fold_word(&mut self, word: &[char], start: usize) {
         let folded = chop_cells(word, self.width);
         let last = folded.len().saturating_sub(1);
@@ -362,7 +322,6 @@ impl LineDivider {
         }
     }
 
-    /// A break before `offset`, unless that is the start of the text.
     fn break_at(&mut self, offset: usize) {
         if offset != 0 {
             self.breaks.push(offset);
@@ -370,7 +329,6 @@ impl LineDivider {
     }
 }
 
-/// `rich._wrap.divide_line`.
 fn divide_line(text: &[char], width: usize, fold: bool) -> Vec<usize> {
     let mut divider = LineDivider {
         width,
@@ -380,7 +338,6 @@ fn divide_line(text: &[char], width: usize, fold: bool) -> Vec<usize> {
     };
     let mut position = 0;
     while position < text.len() {
-        // re_word = \s*\S+\s*, anchored at position.
         let start = position;
         let word_start = run_end(text, start, py_isspace);
         if word_start == text.len() {
@@ -395,41 +352,27 @@ fn divide_line(text: &[char], width: usize, fold: bool) -> Vec<usize> {
     divider.breaks
 }
 
-// ------------------------------------------------------------------------ text
-
-/// `justify`, for the two values this CLI uses.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Justify {
-    /// `"default"`: lines are left as wrapped.
     Default,
-    /// `"left"`: lines are padded to the full width.
     Left,
 }
 
-/// `overflow`: what happens to a word wider than the line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Overflow {
-    /// `"fold"`: break it across lines.
     Fold,
-    /// `"crop"`: cut it off.
     Crop,
-    /// `"ellipsis"`: cut it off and end it with an ellipsis.
     Ellipsis,
 }
 
-/// A style applied to the characters `start..end` of a [`Text`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Span {
-    /// The first character styled.
     pub start: usize,
-    /// One past the last character styled.
     pub end: usize,
-    /// The style applied; `None` is the null style.
     pub style: Option<Style>,
 }
 
 impl Span {
-    /// The same span `offset` characters further on.
     const fn shifted(self, offset: usize) -> Self {
         Self {
             start: self.start.strict_add(offset),
@@ -439,33 +382,23 @@ impl Span {
     }
 }
 
-/// rich's `Text`: characters, a base style and the spans styled over it.
 #[derive(Clone, Debug)]
 pub struct Text {
-    /// The plain text.
     pub chars: Vec<char>,
-    /// The style of the whole text.
     pub style: Option<Style>,
-    /// How lines are justified, if not the console's default.
     pub justify: Option<Justify>,
-    /// What happens to overlong words, if not the console's default.
     pub overflow: Option<Overflow>,
-    /// Whether wrapping is off, if not the console's default.
     pub no_wrap: Option<bool>,
-    /// What is printed after the text.
     pub end: String,
-    /// The styled ranges, in the order they apply.
     pub spans: Vec<Span>,
 }
 
-/// `strip_control_codes`: the text without BEL, BS, VT, FF and CR.
 fn strip_control_codes(text: &str) -> Vec<char> {
     text.chars()
         .filter(|character| !matches!(*character, '\u{7}' | '\u{8}' | '\u{b}' | '\u{c}' | '\r'))
         .collect()
 }
 
-/// `spans` cut back to the first `max_offset` characters.
 fn crop_spans(spans: &[Span], max_offset: usize) -> Vec<Span> {
     spans
         .iter()
@@ -477,7 +410,6 @@ fn crop_spans(spans: &[Span], max_offset: usize) -> Vec<Span> {
         .collect()
 }
 
-/// The span of `span` that falls in the line `line_start..line_end`, relative to the line.
 fn clip_span(span: &Span, line_start: usize, line_end: usize) -> Option<Span> {
     let new_start = span.start.saturating_sub(line_start);
     let new_end = span
@@ -491,7 +423,6 @@ fn clip_span(span: &Span, line_start: usize, line_end: usize) -> Option<Span> {
     })
 }
 
-/// Where the character at `offset` moved to, given each character's new index.
 fn remap_offset(new_index: &[usize], offset: usize) -> usize {
     new_index
         .get(offset)
@@ -500,7 +431,6 @@ fn remap_offset(new_index: &[usize], offset: usize) -> usize {
         .unwrap_or_default()
 }
 
-/// Appends the spaces a tab at `column` expands to, returning the column after it.
 fn push_tab(chars: &mut Vec<char>, column: usize, tab_size: usize) -> usize {
     chars.push(' ');
     let next_column = column.strict_add(1);
@@ -513,7 +443,6 @@ fn push_tab(chars: &mut Vec<char>, column: usize, tab_size: usize) -> usize {
     next_column.strict_add(spaces)
 }
 
-/// The style of a run: every open span's style, in the order the spans were added.
 fn stacked_style(stack: &[usize], style_map: &[Option<Style>]) -> Option<Style> {
     let mut ids = stack.to_vec();
     ids.sort_unstable();
@@ -522,7 +451,6 @@ fn stacked_style(stack: &[usize], style_map: &[Option<Style>]) -> Option<Style> 
     })
 }
 
-/// Removes the first occurrence of `span_id` from `stack`, if any.
 fn remove_first(stack: &mut Vec<usize>, span_id: usize) {
     if let Some(position) = stack.iter().position(|open| *open == span_id) {
         let _closed: usize = stack.remove(position);
@@ -530,7 +458,6 @@ fn remove_first(stack: &mut Vec<usize>, span_id: usize) {
 }
 
 impl Text {
-    /// `Text(text, style=style)`, with control codes stripped.
     #[must_use]
     pub fn new(text: &str, style: Option<Style>) -> Self {
         Self {
@@ -544,31 +471,26 @@ impl Text {
         }
     }
 
-    /// The plain text as a string.
     #[must_use]
     pub fn plain(&self) -> String {
         self.chars.iter().collect()
     }
 
-    /// Whether there are no characters.
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         self.chars.is_empty()
     }
 
-    /// The number of characters.
     #[must_use]
     pub const fn len(&self) -> usize {
         self.chars.len()
     }
 
-    /// The number of terminal cells the text takes.
     #[must_use]
     pub fn cell_len(&self) -> usize {
         cell_len(&self.chars)
     }
 
-    /// `blank_copy` with `chars` as its text.
     fn blank_like(&self, chars: Vec<char>) -> Self {
         Self {
             chars,
@@ -581,7 +503,6 @@ impl Text {
         }
     }
 
-    /// The `plain` setter.
     fn set_plain(&mut self, chars: Vec<char>) {
         if chars == self.chars {
             return;
@@ -593,7 +514,6 @@ impl Text {
         }
     }
 
-    /// `append(str, style)`.
     pub fn append_str(&mut self, text: &str, style: Option<Style>) {
         let sanitized = strip_control_codes(text);
         if sanitized.is_empty() {
@@ -610,14 +530,12 @@ impl Text {
         self.chars.extend(sanitized);
     }
 
-    /// `append(Text)`.
     pub fn append_text(&mut self, text: &Self) {
         if !text.chars.is_empty() {
             self.extend_with(text);
         }
     }
 
-    /// Appends `text`, its style and its spans, even when it is empty.
     fn extend_with(&mut self, text: &Self) {
         let offset = self.len();
         if text.style.is_some() {
@@ -632,7 +550,6 @@ impl Text {
             .extend(text.spans.iter().map(|span| span.shifted(offset)));
     }
 
-    /// `separator.join(lines)`.
     fn join(separator: &Self, lines: &[Self]) -> Self {
         let mut joined = Self {
             spans: Vec::new(),
@@ -648,7 +565,6 @@ impl Text {
         joined
     }
 
-    /// `stylize_before(style)`: a span over everything, beneath the existing ones.
     pub fn stylize_before(&mut self, style: Option<Style>) {
         if style.is_some() && !self.chars.is_empty() {
             self.spans.insert(
@@ -662,14 +578,12 @@ impl Text {
         }
     }
 
-    /// `right_crop(amount)`.
     fn right_crop(&mut self, amount: usize) {
         let max_offset = self.len().strict_sub(amount);
         self.spans = crop_spans(&self.spans, max_offset);
         self.chars.truncate(max_offset);
     }
 
-    /// `pad(count)`: `count` spaces on both sides.
     pub fn pad(&mut self, count: usize) {
         if count == 0 {
             return;
@@ -683,7 +597,6 @@ impl Text {
         }
     }
 
-    /// `rstrip_end(size)`: trailing whitespace beyond `size` characters removed.
     fn rstrip_end(&mut self, size: usize) {
         let length = self.len();
         if length <= size {
@@ -701,7 +614,6 @@ impl Text {
         }
     }
 
-    /// `truncate(max_width, overflow=overflow, pad=pad)`.
     pub fn truncate(&mut self, max_width: usize, overflow: Option<Overflow>, pad: bool) {
         let resolved = overflow.or(self.overflow).unwrap_or(Overflow::Fold);
         let length = self.cell_len();
@@ -721,7 +633,6 @@ impl Text {
         }
     }
 
-    /// `expand_tabs(tab_size)`.
     pub fn expand_tabs(&mut self, tab_size: usize) {
         if !self.chars.contains(&'\t') {
             return;
@@ -751,7 +662,6 @@ impl Text {
         self.chars = chars;
     }
 
-    /// `divide(offsets)`: one line per range between consecutive offsets.
     fn divide(&self, offsets: &[usize]) -> Vec<Self> {
         if offsets.is_empty() {
             return vec![self.clone()];
@@ -778,7 +688,6 @@ impl Text {
         lines
     }
 
-    /// `split("\n", allow_blank=...)`.
     fn split_lines(&self, allow_blank: bool) -> Vec<Self> {
         if !self.chars.contains(&'\n') {
             return vec![self.clone()];
@@ -801,7 +710,6 @@ impl Text {
         lines
     }
 
-    /// `wrap(console, width, justify=..., overflow=..., no_wrap=...)`.
     #[must_use]
     pub fn wrap(
         &self,
@@ -816,7 +724,6 @@ impl Text {
             .collect()
     }
 
-    /// One line of `wrap`: tabs expanded, divided at word breaks and truncated.
     fn wrap_line(
         mut self,
         width: usize,
@@ -842,7 +749,6 @@ impl Text {
         new_lines
     }
 
-    /// The line divided where `divide_line` breaks it, each part right-stripped.
     fn divide_to_width(&self, width: usize, overflow: Overflow) -> Vec<Self> {
         let offsets = divide_line(&self.chars, width, overflow == Overflow::Fold);
         let mut divided = self.divide(&offsets);
@@ -852,7 +758,6 @@ impl Text {
         divided
     }
 
-    /// `render(console, end)`: the text cut into segments wherever the style changes.
     #[must_use]
     pub fn render(&self, end: &str) -> Vec<Segment> {
         let mut segments = if self.spans.is_empty() {
@@ -866,8 +771,6 @@ impl Text {
         segments
     }
 
-    /// The segments of a text with spans: each run between span boundaries, styled by
-    /// every span open over it.
     fn render_spans(&self) -> Vec<Segment> {
         let text = &self.chars;
         let mut style_map = vec![self.style];
@@ -906,7 +809,6 @@ impl Text {
         segments
     }
 
-    /// `__rich_measure__`: the widest word and the widest line.
     fn measure(&self) -> (usize, usize) {
         let plain = self.plain();
         let max_text_width = if plain.is_empty() {
@@ -928,8 +830,6 @@ impl Text {
     }
 }
 
-/// `RE_TAGS` matched at `start`: `(\\*)\[([a-z#/@][^[]*?)]`. The indices of the `[` and
-/// the `]`, if a tag starts there.
 fn markup_tag(chars: &[char], start: usize) -> Option<(usize, usize)> {
     let bracket = run_end(chars, start, |character| character == '\\');
     if chars.get(bracket) != Some(&'[') {
@@ -945,7 +845,6 @@ fn markup_tag(chars: &[char], start: usize) -> Option<(usize, usize)> {
     (chars.get(close) == Some(&']')).then_some((bracket, close))
 }
 
-/// `rich.markup.render`'s state: the text so far, the open tags and the closed spans.
 struct Markup {
     text: Text,
     stack: Vec<(usize, String)>,
@@ -953,14 +852,11 @@ struct Markup {
 }
 
 impl Markup {
-    /// Appends plain text between tags, unescaping `\[`.
     fn plain(&mut self, chars: &[char]) {
         let plain: String = chars.iter().collect();
         self.text.append_str(&plain.replace("\\[", "["), None);
     }
 
-    /// Applies the tag `chars[bracket..=close]`, preceded by the backslashes from `start`.
-    /// `false` when it closes a tag that is not open.
     fn tag_at(&mut self, chars: &[char], start: usize, bracket: usize, close: usize) -> bool {
         let escapes = bracket.strict_sub(start);
         let backslashes = escapes.strict_div(2);
@@ -985,7 +881,6 @@ impl Markup {
         self.tag(&tag)
     }
 
-    /// Opens or closes `tag`; `false` when it closes a tag that is not open.
     fn tag(&mut self, tag: &str) -> bool {
         let (name, parameters) = tag
             .split_once('=')
@@ -1007,7 +902,6 @@ impl Markup {
         true
     }
 
-    /// Pops the tag `[/closing]` closes: the innermost one, or the last one named `closing`.
     fn pop(&mut self, closing: &str) -> Option<(usize, String)> {
         if closing.is_empty() {
             return self.stack.pop();
@@ -1018,7 +912,6 @@ impl Markup {
             .map(|index| self.stack.remove(index))
     }
 
-    /// Closes every tag still open at the end and attaches the spans.
     fn finish(mut self) -> Text {
         let length = self.text.len();
         while let Some((start, open)) = self.stack.pop() {
@@ -1037,7 +930,6 @@ impl Markup {
     }
 }
 
-/// `Text.from_markup` / `rich.markup.render`, without emoji codes.
 #[must_use]
 pub fn from_markup(markup: &str, style: Option<Style>) -> Text {
     let chars: Vec<char> = markup.chars().collect();
@@ -1072,7 +964,6 @@ pub fn from_markup(markup: &str, style: Option<Style>) -> Text {
     parser.finish()
 }
 
-/// `rich.markup.escape`.
 #[must_use]
 pub fn escape(markup: &str) -> String {
     let chars: Vec<char> = markup.chars().collect();
@@ -1100,13 +991,8 @@ pub fn escape(markup: &str) -> String {
     out
 }
 
-// ------------------------------------------------------------------------ highlighters
-
-/// One regex of a `RegexHighlighter`, as a hand-written matcher: from a start position,
-/// the (match end, group start, group end) of the match beginning there, if any.
 type Matcher = fn(&[char], usize) -> Option<(usize, usize, usize)>;
 
-/// The end of `-\w+` (or `--[\w\-]+` when `double`) at `at`.
 fn dash_word(text: &[char], from: usize, double: bool) -> Option<usize> {
     let prefix: &[char] = if double { &['-', '-'] } else { &['-'] };
     let start = from.strict_add(prefix.len());
@@ -1122,7 +1008,6 @@ fn dash_word(text: &[char], from: usize, double: bool) -> Option<usize> {
     (end > start).then_some(end)
 }
 
-/// `(^|\W)(?P<name>\-\w+)(?![a-zA-Z0-9])` and its `--[\w\-]+` sibling.
 fn dashed(text: &[char], position: usize, double: bool) -> Option<(usize, usize, usize)> {
     if position == 0
         && let Some(end) = dash_word(text, 0, double)
@@ -1140,17 +1025,14 @@ fn dashed(text: &[char], position: usize, double: bool) -> Option<(usize, usize,
     None
 }
 
-/// The `switch` regex: a single-dash flag.
 fn switch(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     dashed(text, position, false)
 }
 
-/// The `option` regex: a double-dash flag.
 fn option(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     dashed(text, position, true)
 }
 
-/// Matches `(?P<types>\<[^\>]+\>)`.
 fn types(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     if text.get(position) != Some(&'<') {
         return None;
@@ -1165,25 +1047,21 @@ fn types(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     (close > inner).then_some((end, position, end))
 }
 
-/// Matches `(?P<usage>Usage: )`.
 fn usage(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     const NEEDLE: [char; 7] = ['U', 's', 'a', 'g', 'e', ':', ' '];
     let end = position.strict_add(NEEDLE.len());
     (text.get(position..end) == Some(&NEEDLE[..])).then_some((end, position, end))
 }
 
-/// Matches `^(?P<types_sep>(\[|<))`.
 fn types_open(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     (position == 0 && matches!(text.first(), Some('[' | '<'))).then_some((1, 0, 1))
 }
 
-/// Matches `(?P<types_sep>\|)`.
 fn types_bar(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     let end = position.strict_add(1);
     (text.get(position) == Some(&'|')).then_some((end, position, end))
 }
 
-/// Matches `(?P<types_sep>(\]|>))(\.\.\.)?$`.
 fn types_close(text: &[char], position: usize) -> Option<(usize, usize, usize)> {
     if !matches!(text.get(position), Some(']' | '>')) {
         return None;
@@ -1197,7 +1075,6 @@ fn types_close(text: &[char], position: usize) -> Option<(usize, usize, usize)> 
     at_end(after).then_some((after, position, after))
 }
 
-/// `RegexHighlighter.highlight` for one regex: a span named `name` over every match.
 fn highlight_regex(text: &mut Text, matcher: Matcher, name: &str) {
     let chars = text.chars.clone();
     let mut position = 0;
@@ -1217,7 +1094,6 @@ fn highlight_regex(text: &mut Text, matcher: Matcher, name: &str) {
     }
 }
 
-/// Typer's `OptionHighlighter`: flags, `<types>` and `Usage: `.
 #[must_use]
 pub fn option_highlighter(text: &Text) -> Text {
     let mut highlighted = text.clone();
@@ -1228,7 +1104,6 @@ pub fn option_highlighter(text: &Text) -> Text {
     highlighted
 }
 
-/// Typer's `NegativeOptionHighlighter`: the off switches of boolean flags.
 #[must_use]
 pub fn negative_highlighter(text: &Text) -> Text {
     let mut highlighted = text.clone();
@@ -1237,7 +1112,6 @@ pub fn negative_highlighter(text: &Text) -> Text {
     highlighted
 }
 
-/// Typer's `MetavarHighlighter`: the brackets and bars of a metavar.
 #[must_use]
 pub fn types_highlighter(text: &Text) -> Text {
     let mut highlighted = text.clone();
@@ -1247,36 +1121,27 @@ pub fn types_highlighter(text: &Text) -> Text {
     highlighted
 }
 
-// ------------------------------------------------------------------------ segments
-
-/// A run of text in one style, the unit rich renders to.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Segment {
-    /// The text.
     pub text: String,
-    /// Its style; `None` is the null style.
     pub style: Option<Style>,
 }
 
 impl Segment {
-    /// A segment of `text` in `style`.
     #[must_use]
     pub const fn new(text: String, style: Option<Style>) -> Self {
         Self { text, style }
     }
 
-    /// `Segment.line()`: a newline.
     fn line() -> Self {
         Self::new("\n".into(), None)
     }
 
-    /// The number of terminal cells the text takes.
     fn cell_length(&self) -> usize {
         str_cell_len(&self.text)
     }
 }
 
-/// `Segment.apply_style`: `style` beneath each segment's own.
 fn apply_style(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
     if style.is_none() {
         return segments;
@@ -1290,7 +1155,6 @@ fn apply_style(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
         .collect()
 }
 
-/// A line longer than `length` cells, cropped to it.
 fn crop_line(line: &[Segment], length: usize) -> Vec<Segment> {
     let mut new_line = Vec::new();
     let mut so_far = 0_usize;
@@ -1312,7 +1176,6 @@ fn crop_line(line: &[Segment], length: usize) -> Vec<Segment> {
     new_line
 }
 
-/// `Segment.adjust_line_length`.
 fn adjust_line_length(
     line: &[Segment],
     length: usize,
@@ -1336,7 +1199,6 @@ fn adjust_line_length(
     }
 }
 
-/// Splits one segment at its newlines, finishing a line at each.
 fn split_segment(segment: Segment, line: &mut Vec<Segment>, lines: &mut Vec<(Vec<Segment>, bool)>) {
     if !segment.text.contains('\n') {
         line.push(segment);
@@ -1358,7 +1220,6 @@ fn split_segment(segment: Segment, line: &mut Vec<Segment>, lines: &mut Vec<(Vec
     }
 }
 
-/// `Segment.split_lines_terminator`: lines, each with whether a newline ended it.
 fn split_lines_terminator(segments: Vec<Segment>) -> Vec<(Vec<Segment>, bool)> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
@@ -1371,7 +1232,6 @@ fn split_lines_terminator(segments: Vec<Segment>) -> Vec<(Vec<Segment>, bool)> {
     lines
 }
 
-/// `Segment.split_and_crop_lines`.
 fn split_and_crop_lines(
     segments: Vec<Segment>,
     length: usize,
@@ -1384,7 +1244,6 @@ fn split_and_crop_lines(
         .collect()
 }
 
-/// `Segment.set_shape`: every line padded to `width`, and blank lines up to `height`.
 fn set_shape(lines: &[Vec<Segment>], width: usize, height: usize) -> Vec<Vec<Segment>> {
     let mut shaped: Vec<Vec<Segment>> = lines
         .iter()
@@ -1396,28 +1255,19 @@ fn set_shape(lines: &[Vec<Segment>], width: usize, height: usize) -> Vec<Vec<Seg
     shaped
 }
 
-/// `Segment.get_line_length`.
 fn line_length(line: &[Segment]) -> usize {
     line.iter().map(Segment::cell_length).sum()
 }
 
-// ------------------------------------------------------------------------ renderables
-
-/// The `ConsoleOptions` a renderable is laid out with.
 #[derive(Clone, Copy, Debug)]
 pub struct Options {
-    /// The width available.
     pub max_width: usize,
-    /// The justification texts default to.
     pub justify: Option<Justify>,
-    /// The overflow texts default to.
     pub overflow: Option<Overflow>,
-    /// Whether texts default to not wrapping.
     pub no_wrap: bool,
 }
 
 impl Options {
-    /// `update_width(width)`.
     const fn width(self, width: usize) -> Self {
         Self {
             max_width: width,
@@ -1426,23 +1276,16 @@ impl Options {
     }
 }
 
-/// A table column and its cells.
 #[derive(Clone, Debug)]
 pub struct Column {
-    /// A fixed width, if any.
     pub width: Option<usize>,
-    /// The share of spare width this column takes when the table expands.
     pub ratio: Option<usize>,
-    /// Whether the column's cells never wrap.
     pub no_wrap: bool,
-    /// The style of every cell.
     pub style: Option<Style>,
-    /// The cells, one per row.
     pub cells: Vec<Renderable>,
 }
 
 impl Column {
-    /// `Column()` with rich's defaults.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -1461,32 +1304,22 @@ impl Default for Column {
     }
 }
 
-/// A rich `Table` without borders or headers, which is how Typer uses it; edges are
-/// never padded.
 #[derive(Clone, Debug)]
 pub struct Table {
-    /// The columns, each holding its own cells.
     pub columns: Vec<Column>,
-    /// The number of rows.
     pub rows: usize,
-    /// The cell padding: (top, right, bottom, left).
     pub padding: (usize, usize, usize, usize),
-    /// Whether adjacent cells share their padding.
     pub collapse_padding: bool,
-    /// Whether the table fills the width available.
     pub expand: bool,
 }
 
-/// A cell rendered for one row: its width, its column's style and its lines.
 type RenderedCell = (usize, Option<Style>, Vec<Vec<Segment>>);
 
-/// An empty cell.
 fn blank_cell() -> Renderable {
     Renderable::Text(Text::new("", None))
 }
 
 impl Table {
-    /// `Table(box=None, show_header=False, expand=expand, ...)` as Typer builds it.
     #[must_use]
     pub const fn new(expand: bool) -> Self {
         Self {
@@ -1498,7 +1331,6 @@ impl Table {
         }
     }
 
-    /// `Table.grid()`.
     #[must_use]
     pub const fn grid() -> Self {
         Self {
@@ -1510,7 +1342,6 @@ impl Table {
         }
     }
 
-    /// `add_row(*cells)`: `None` is an empty cell, and missing columns are added.
     pub fn add_row(&mut self, cells: Vec<Option<Renderable>>) {
         for (index, cell) in cells.into_iter().enumerate() {
             if index == self.columns.len() {
@@ -1531,7 +1362,6 @@ impl Table {
         self.rows = rows;
     }
 
-    /// `_get_padding_width(index)`.
     const fn padding_width(&self, index: usize) -> usize {
         let (_, mut right, _, mut left) = self.padding;
         if self.collapse_padding {
@@ -1547,8 +1377,6 @@ impl Table {
         left.strict_add(right)
     }
 
-    /// The padding of the cell at `row`, given whether it is on the first or last column
-    /// and on the first or last row.
     const fn cell_padding(
         &self,
         (first_column, last_column): (bool, bool),
@@ -1578,7 +1406,6 @@ impl Table {
         (top, right, bottom, left)
     }
 
-    /// `_get_cells(column_index, column)`: each cell wrapped in its padding.
     fn cells(&self, index: usize) -> Vec<Renderable> {
         let Some(column) = self.columns.get(index) else {
             return Vec::new();
@@ -1601,7 +1428,6 @@ impl Table {
             .collect()
     }
 
-    /// `_measure_column`.
     fn measure_column(&self, options: Options, index: usize) -> (usize, usize) {
         let max_width = options.max_width;
         if max_width < 1 {
@@ -1626,7 +1452,6 @@ impl Table {
         (minimum.min(max_width), maximum.min(max_width))
     }
 
-    /// The ratio columns' widths, when the table expands and some column has a ratio.
     fn ratio_widths(&self, max_width: usize, ranges: &[(usize, usize)], widths: &mut [usize]) {
         let ratios: Vec<usize> = self
             .columns
@@ -1658,7 +1483,6 @@ impl Table {
         let mut flex_widths =
             ratio_distribute(flexible_width, &ratios, Some(&flex_minimum)).into_iter();
         for (width, column) in widths.iter_mut().zip(&self.columns) {
-            // A ratio column's fixed width is 0, so its width is its share alone.
             if column.ratio.is_some()
                 && let Some(flex_width) = flex_widths.next()
             {
@@ -1667,7 +1491,6 @@ impl Table {
         }
     }
 
-    /// Widths that overflow `max_width`, collapsed and then reduced to fit it.
     fn fit_widths(&self, options: Options, widths: Vec<usize>) -> (Vec<usize>, usize) {
         let max_width = options.max_width;
         let wrapable: Vec<bool> = self
@@ -1690,7 +1513,6 @@ impl Table {
         (measured, table_width)
     }
 
-    /// `_calculate_column_widths`.
     fn calculate_column_widths(&self, options: Options) -> Vec<usize> {
         let max_width = options.max_width;
         let ranges: Vec<(usize, usize)> = (0..self.columns.len())
@@ -1719,7 +1541,6 @@ impl Table {
         widths
     }
 
-    /// The lines of one row, each cell rendered at its column's width.
     fn render_row(
         &self,
         row: usize,
@@ -1774,7 +1595,6 @@ impl Table {
         segments
     }
 
-    /// `__rich_console__`.
     fn render(&self, options: Options) -> Vec<Segment> {
         if self.columns.is_empty() {
             return vec![Segment::line()];
@@ -1789,19 +1609,14 @@ impl Table {
     }
 }
 
-/// A width as a signed quantity. Widths are bounded by the terminal, so this never
-/// saturates.
 fn signed(value: usize) -> isize {
     isize::try_from(value).unwrap_or(isize::MAX)
 }
 
-/// A signed width back as a width; never negative for the tables Typer lays out.
 fn unsigned(value: isize) -> usize {
     usize::try_from(value).unwrap_or(0)
 }
 
-/// `numerator / denominator` rounded half to even, as Python's `round` of a true division
-/// is for operands this small.
 fn div_round_half_even(numerator: usize, denominator: usize) -> usize {
     let quotient = numerator.strict_div(denominator);
     let twice_remainder = numerator.strict_rem(denominator).strict_mul(2);
@@ -1817,8 +1632,6 @@ fn div_round_half_even(numerator: usize, denominator: usize) -> usize {
     }
 }
 
-/// `ceil(numerator / denominator)` for a positive denominator, as Python's `math.ceil` of
-/// a true division is for operands this small.
 const fn div_ceil_signed(numerator: isize, denominator: isize) -> isize {
     let floor = numerator.div_euclid(denominator);
     if numerator.rem_euclid(denominator) == 0 {
@@ -1828,7 +1641,6 @@ const fn div_ceil_signed(numerator: isize, denominator: isize) -> isize {
     }
 }
 
-/// `_collapse_widths`: the widest wrapable columns narrowed until the table fits.
 fn collapse_widths(mut widths: Vec<usize>, wrapable: &[bool], max_width: usize) -> Vec<usize> {
     if !wrapable.iter().any(|wraps| *wraps) {
         return widths;
@@ -1873,7 +1685,6 @@ fn collapse_widths(mut widths: Vec<usize>, wrapable: &[bool], max_width: usize) 
     widths
 }
 
-/// `rich._ratio.ratio_reduce`.
 fn ratio_reduce(
     total: usize,
     ratios: &[usize],
@@ -1905,7 +1716,6 @@ fn ratio_reduce(
     result
 }
 
-/// `rich._ratio.ratio_distribute`.
 fn ratio_distribute(total: isize, ratios: &[usize], minimums: Option<&[usize]>) -> Vec<isize> {
     let zeros = vec![0; ratios.len()];
     let given_minimums = minimums.unwrap_or(&zeros);
@@ -1938,39 +1748,25 @@ fn ratio_distribute(total: isize, ratios: &[usize], minimums: Option<&[usize]>) 
     distributed_total
 }
 
-/// Everything Typer prints through rich.
 #[derive(Clone, Debug)]
 pub enum Renderable {
-    /// A `Text`.
     Text(Text),
-    /// (top, right, bottom, left); always `expand=True`.
     Padding(Box<Self>, (usize, usize, usize, usize)),
-    /// `Columns(renderables)`: laid out across, as many to a row as fit.
     Columns(Vec<Self>),
-    /// `@group()`: renders each in turn, measured as a whole.
     Group(Vec<Self>),
-    /// `Align(renderable, "left", pad=False)`.
     AlignLeft(Box<Self>),
-    /// `Constrain(renderable, width)`.
     Constrain(Box<Self>, usize),
-    /// A `Table`.
     Table(Table),
-    /// A `Panel`.
     Panel(Panel),
 }
 
-/// A rich `Panel` with a rounded box and a left-aligned title.
 #[derive(Clone, Debug)]
 pub struct Panel {
-    /// What the panel frames.
     pub renderable: Box<Renderable>,
-    /// The title, as markup.
     pub title: String,
-    /// The style of the border and title.
     pub border_style: Option<Style>,
 }
 
-/// The measurement of a padded renderable.
 fn measure_padding(options: Options, inner: &Renderable, extra: usize) -> (usize, usize) {
     let max_width = options.max_width;
     if max_width <= extra {
@@ -1983,7 +1779,6 @@ fn measure_padding(options: Options, inner: &Renderable, extra: usize) -> (usize
     )
 }
 
-/// `Measurement.get`: the (minimum, maximum) width `renderable` needs.
 fn measurement_get(options: Options, renderable: &Renderable) -> (usize, usize) {
     let max_width = options.max_width;
     if max_width < 1 {
@@ -2006,7 +1801,6 @@ fn measurement_get(options: Options, renderable: &Renderable) -> (usize, usize) 
         Renderable::AlignLeft(inner) => measurement_get(options, inner),
         Renderable::Constrain(inner, width) => measurement_get(options.width(*width), inner),
     };
-    // normalize, with_maximum, guard, normalize
     let normalize = |(low, high): (usize, usize)| (low.min(high), high.max(low.min(high)));
     let (low, high) = normalize(raw);
     let (clamped_lo, clamped_hi) = (low.min(max_width), high.min(max_width));
@@ -2016,12 +1810,10 @@ fn measurement_get(options: Options, renderable: &Renderable) -> (usize, usize) 
     normalize((clamped_lo, clamped_hi))
 }
 
-/// `Measurement.get`.
 fn measure(options: Options, renderable: &Renderable) -> (usize, usize) {
     measurement_get(options, renderable)
 }
 
-/// A `Text` laid out: wrapped, joined and rendered.
 fn render_text(text: &Text, options: Options) -> Vec<Segment> {
     let justify = text.justify.or(options.justify).unwrap_or(Justify::Default);
     let overflow = text.overflow.or(options.overflow).unwrap_or(Overflow::Fold);
@@ -2031,7 +1823,6 @@ fn render_text(text: &Text, options: Options) -> Vec<Segment> {
     joined.render(&text.end)
 }
 
-/// `Padding.__rich_console__`.
 fn render_padding(
     inner: &Renderable,
     (top, right, bottom, left): (usize, usize, usize, usize),
@@ -2056,7 +1847,6 @@ fn render_padding(
     segments
 }
 
-/// `Align.__rich_console__` for `"left"` without padding.
 fn render_align_left(inner: &Renderable, options: Options) -> Vec<Segment> {
     let width = measure(options, inner).1;
     let rendered = render(
@@ -2080,7 +1870,6 @@ fn render_align_left(inner: &Renderable, options: Options) -> Vec<Segment> {
     segments
 }
 
-/// `console.render(renderable, options)`.
 #[must_use]
 pub fn render(renderable: &Renderable, options: Options) -> Vec<Segment> {
     if options.max_width < 1 {
@@ -2103,7 +1892,6 @@ pub fn render(renderable: &Renderable, options: Options) -> Vec<Segment> {
     }
 }
 
-/// `console.render_lines(renderable, options, style=style, pad=pad)`.
 #[must_use]
 pub fn render_lines(
     renderable: &Renderable,
@@ -2115,10 +1903,8 @@ pub fn render_lines(
     split_and_crop_lines(segments, options.max_width, style, pad)
 }
 
-/// The gap `Columns` leaves between columns.
 const WIDTH_PADDING: usize = 1;
 
-/// The number of blank cells that complete the last row of `count` items in `columns`.
 const fn row_padding(count: usize, columns: usize) -> usize {
     if count.is_multiple_of(columns) {
         0
@@ -2127,8 +1913,6 @@ const fn row_padding(count: usize, columns: usize) -> usize {
     }
 }
 
-/// Lays items of `widths_of` out `column_count` across. `None` if that fits in
-/// `max_width`, else the smaller count rich retries with.
 fn overflowing_count(widths_of: &[usize], column_count: usize, max_width: usize) -> Option<usize> {
     let mut widths: BTreeMap<usize, usize> = BTreeMap::new();
     let mut column_no = 0_usize;
@@ -2146,7 +1930,6 @@ fn overflowing_count(widths_of: &[usize], column_count: usize, max_width: usize)
     None
 }
 
-/// `Columns.__rich_console__`, for the defaults Typer uses.
 fn render_columns(items: &[Renderable], options: Options) -> Vec<Segment> {
     if items.is_empty() {
         return Vec::new();
@@ -2169,7 +1952,6 @@ fn render_columns(items: &[Renderable], options: Options) -> Vec<Segment> {
     table.render(options)
 }
 
-/// The title row of a panel `width` cells wide.
 fn panel_top(
     title: &Text,
     width: usize,
@@ -2205,7 +1987,6 @@ fn panel_top(
     segments
 }
 
-/// `Panel.__rich_console__`, for a rounded box with a left-aligned title.
 fn render_panel(panel: &Panel, options: Options) -> Vec<Segment> {
     let border_style = panel.border_style;
     let renderable = Renderable::Padding(panel.renderable.clone(), (0, 1, 0, 1));
@@ -2245,9 +2026,6 @@ fn render_panel(panel: &Panel, options: Options) -> Vec<Segment> {
     segments
 }
 
-// ------------------------------------------------------------------------ console
-
-/// Each line of `segments` with `style` applied beneath, newlines kept.
 fn style_lines(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
     let mut styled = Vec::new();
     for (line, newline) in split_lines_terminator(segments) {
@@ -2259,7 +2037,6 @@ fn style_lines(segments: Vec<Segment>, style: Option<Style>) -> Vec<Segment> {
     styled
 }
 
-/// Each line of `segments` cropped to `width`, newlines kept.
 fn crop_lines(segments: Vec<Segment>, width: usize) -> Vec<Segment> {
     let mut cropped = Vec::new();
     for (line, newline) in split_lines_terminator(segments) {
@@ -2271,19 +2048,14 @@ fn crop_lines(segments: Vec<Segment>, width: usize) -> Vec<Segment> {
     cropped
 }
 
-/// What rich decides about a stream: its width and whether, and how, to colour it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Console {
-    /// The width lines are laid out to.
     pub width: usize,
-    /// Whether styles are written as ANSI escapes.
     pub color: bool,
-    /// Whether `NO_COLOR` strips the colours from those styles.
     pub no_color: bool,
 }
 
 impl Console {
-    /// The options a top-level renderable is laid out with.
     const fn options(self) -> Options {
         Options {
             max_width: self.width,
@@ -2293,7 +2065,6 @@ impl Console {
         }
     }
 
-    /// `console.print(renderable, style=style)`, returned rather than written.
     #[must_use]
     pub fn print(self, renderable: &Renderable, style: Option<Style>) -> String {
         let rendered = render(renderable, self.options());
@@ -2302,11 +2073,9 @@ impl Console {
         } else {
             style_lines(rendered, style)
         };
-        // crop=True: split_and_crop_lines(..., pad=False), keeping newlines.
         self.render_buffer(&crop_lines(segments, self.width))
     }
 
-    /// The SGR parameters `segment` is written with; empty when it is written plain.
     fn segment_codes(self, segment: &Segment) -> String {
         match segment.style {
             Some(style) if self.color && !segment.text.is_empty() => {
@@ -2320,7 +2089,6 @@ impl Console {
         }
     }
 
-    /// `_render_buffer`: the segments as a string, styled with ANSI escapes if colour is on.
     fn render_buffer(self, segments: &[Segment]) -> String {
         let mut out = String::new();
         for segment in segments {
@@ -2334,7 +2102,6 @@ impl Console {
         out
     }
 
-    /// `console.print(str, style=style)`: markup, then the console's highlighter.
     #[must_use]
     pub fn print_markup(self, markup: &str, style: Option<Style>) -> String {
         let marked = from_markup(markup, None);

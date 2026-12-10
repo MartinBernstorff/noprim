@@ -1,8 +1,6 @@
-//! Port of `noprim_core.rules.top_type_attribute`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM006: a class attribute annotated with a top type such as `Any`.
 pub const TOP_TYPE_ATTRIBUTE: Rule = Rule {
     code: "NOPRIM006",
     name: "top-type-attribute",

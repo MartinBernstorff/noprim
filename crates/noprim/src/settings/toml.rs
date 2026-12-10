@@ -1,8 +1,3 @@
-//! A line-for-line port of `CPython` 3.13's `tomllib._parser`.
-//!
-//! A malformed config fails with the same `TOMLDecodeError` text ("Invalid value (at
-//! line 2, column 9)") and a well-formed one yields the same Python values, in the same
-//! order.
 use super::pyrepr::{Offset, PyValue, str_repr};
 use core::fmt::Write as _;
 use core::mem::take;
@@ -10,16 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 type Key = Vec<String>;
 type Parsed<T> = Result<(usize, T), String>;
-/// A dict's items, in insertion order.
 type Table = Vec<(String, PyValue)>;
-/// Which characters a scan accepts.
 type CharClass = fn(char) -> bool;
 
-/// `tomllib.loads(text)`.
-///
-/// # Errors
-///
-/// `str(TOMLDecodeError)` for a malformed document.
 pub fn loads(text: &str) -> Result<PyValue, String> {
     let src: Vec<char> = text.replace("\r\n", "\n").chars().collect();
     Parser { src }.document()
@@ -123,7 +111,6 @@ fn contains(entries: &[(String, PyValue)], key: &str) -> bool {
     entries.iter().any(|(name, _)| name == key)
 }
 
-/// `NestedDict.get_or_create_nest`; Err is the `KeyError`.
 fn get_or_create_nest<'doc>(
     root: &'doc mut PyValue,
     key: &[String],
@@ -137,8 +124,6 @@ fn get_or_create_nest<'doc>(
         }
         cont = lookup(dict, part).ok_or(())?;
         if access_lists && let PyValue::List(items) = cont {
-            // An empty list here is an IndexError in Python; tomllib's flags keep
-            // it from arising.
             cont = items.last_mut().ok_or(())?;
         }
         if !matches!(cont, PyValue::Dict(_)) {
@@ -201,7 +186,6 @@ const fn is_sexagesimal_tens(character: char) -> bool {
     matches!(character, '0'..='5')
 }
 
-/// A time of day as `_TIME_RE_STR` matches it.
 #[derive(Clone, Copy)]
 struct Clock {
     hour: u32,
@@ -219,7 +203,6 @@ impl Parser {
         self.src.get(pos).copied()
     }
 
-    /// The characters in `start..end`, cut short at the end of the document.
     fn text(&self, start: usize, end: usize) -> String {
         let stop = end.min(self.src.len());
         self.src
@@ -360,7 +343,6 @@ impl Parser {
         Ok(data)
     }
 
-    /// A `[table]` or `[[array of tables]]` header at `pos`.
     fn table_header(&self, pos: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
         flags.finalize_pending();
         if self.peek(pos.strict_add(1)) == Some('[') {
@@ -414,7 +396,6 @@ impl Parser {
         header: &Key,
     ) -> Result<usize, String> {
         let (pos, key, value) = self.parse_key_value_pair(start)?;
-        // `parse_key` always yields at least one part.
         let Some((key_stem, key_parent)) = key.split_last() else {
             return Err(self.err(pos, "Invalid statement"));
         };
@@ -523,7 +504,6 @@ impl Parser {
         loop {
             let (new_pos, key, value) = self.parse_key_value_pair(pos)?;
             pos = new_pos;
-            // `parse_key` always yields at least one part.
             let Some((key_stem, key_parent)) = key.split_last() else {
                 return Err(self.err(pos, "Invalid initial character for a key part"));
             };
@@ -577,8 +557,6 @@ impl Parser {
         }
     }
 
-    /// A line-ending backslash in a multiline string: the whitespace up to the newline
-    /// (unless the backslash was right before it), then all whitespace after it.
     fn skip_escaped_newline(&self, start: usize, at_newline: bool) -> Parsed<String> {
         let mut pos = start;
         if !at_newline {
@@ -687,7 +665,6 @@ impl Parser {
         }
     }
 
-    /// A string value: basic, literal, or either multiline flavour.
     fn parse_string_value(&self, pos: usize, quote: char) -> Parsed<PyValue> {
         let (end, text) = if quote == '"' {
             if self.starts_with(pos, "\"\"\"") {
@@ -748,7 +725,6 @@ impl Parser {
         self.parse_special_float(pos)
     }
 
-    /// `inf` and `nan`, optionally signed.
     fn parse_special_float(&self, pos: usize) -> Parsed<PyValue> {
         for len in [3, 4] {
             let text = self.text(pos.min(self.src.len()), pos.strict_add(len));
@@ -767,7 +743,6 @@ impl Parser {
         self.peek(pos).is_some_and(accepts)
     }
 
-    /// `[0-9]{n}` at pos, as a number.
     fn fixed_digits(&self, pos: usize, n: usize) -> Option<u32> {
         let mut value = 0_u32;
         for character in self.src.get(pos..pos.strict_add(n))? {
@@ -776,7 +751,6 @@ impl Parser {
         Some(value)
     }
 
-    /// `_TIME_RE_STR`: where the match ends, and the time it spells.
     fn match_time(&self, pos: usize) -> Option<(usize, Clock)> {
         let first = self.peek(pos)?;
         let hour = self.fixed_digits(pos, 2)?;
@@ -814,8 +788,6 @@ impl Parser {
         ))
     }
 
-    /// The digits of a fractional second from `start`: where they end, and the first
-    /// six as microseconds (padded with zeros).
     fn fraction(&self, start: usize) -> Option<(usize, u32)> {
         let end = self.skip_chars(start, is_digit);
         let mut digits = self.text(start, end);
@@ -877,8 +849,6 @@ impl Parser {
         Some(found)
     }
 
-    /// The `HH:MM` after the `sign` at `pos`, as signed seconds; `None` if it does not
-    /// match.
     fn utc_offset(&self, pos: usize, sign: char) -> Option<i32> {
         let hour_tens = self.peek(pos.strict_add(1));
         let hours = self.fixed_digits(pos.strict_add(1), 2);
@@ -899,7 +869,6 @@ impl Parser {
         })
     }
 
-    /// `d(?:_?d)*` from `start`, whose first digit was already checked: where it ends.
     fn digit_run(&self, start: usize, accepts: CharClass) -> usize {
         let mut end = start.strict_add(1);
         loop {
@@ -913,7 +882,6 @@ impl Parser {
         }
     }
 
-    /// `0x`, `0o` or `0b` and its digits at `pos`: where the match ends.
     fn match_prefixed_int(&self, pos: usize) -> Option<usize> {
         if self.peek(pos) != Some('0') {
             return None;
@@ -929,7 +897,6 @@ impl Parser {
             .then(|| self.digit_run(digits, accepts))
     }
 
-    /// `RE_NUMBER`: (end, whether the float part matched something).
     fn match_number(&self, pos: usize) -> Option<(usize, bool)> {
         if let Some(end) = self.match_prefixed_int(pos) {
             return Some((end, false));
@@ -970,7 +937,6 @@ struct DateMatch {
 }
 
 impl DateMatch {
-    /// `match_to_datetime`; None where `date`/`datetime` raise `ValueError`.
     fn value(&self) -> Option<PyValue> {
         let leap = (self.year.is_multiple_of(4) && !self.year.is_multiple_of(100))
             || self.year.is_multiple_of(400);
@@ -1002,8 +968,6 @@ impl DateMatch {
     }
 }
 
-/// `float(text)`; Python accepts the underscores TOML allows. `None` for text `float`
-/// rejects, which `RE_NUMBER` never matches.
 fn parse_float(text: &str) -> Option<f64> {
     let cleaned: String = text.chars().filter(|character| *character != '_').collect();
     match cleaned.as_str() {
@@ -1014,11 +978,8 @@ fn parse_float(text: &str) -> Option<f64> {
     }
 }
 
-/// Little-endian limbs of `parse_int`'s arbitrary-precision arithmetic.
 const LIMB: u64 = 1_000_000_000;
 
-/// `int(text, 0)`, as its decimal repr. `None` for text `int` rejects, which
-/// `RE_NUMBER` never matches.
 fn parse_int(text: &str) -> Option<String> {
     let cleaned: String = text.chars().filter(|character| *character != '_').collect();
     let (negative, body) = cleaned.strip_prefix('-').map_or_else(

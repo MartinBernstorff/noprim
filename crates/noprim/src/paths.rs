@@ -1,4 +1,3 @@
-//! OWNER: agent C. Port of `noprim_io.paths`, plus pathlib normalisation.
 use std::collections::VecDeque;
 use std::env::current_dir;
 use std::ffi::{OsStr, OsString};
@@ -6,7 +5,6 @@ use std::fs::{read_link, symlink_metadata};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
-/// pathlib's parse of a POSIX path, first half: the anchor ("", "/" or "//").
 fn anchor(spelling: &Path) -> &'static [u8] {
     let bytes = spelling.as_os_str().as_bytes();
     if bytes.starts_with(b"//") && !bytes.starts_with(b"///") {
@@ -18,8 +16,6 @@ fn anchor(spelling: &Path) -> &'static [u8] {
     }
 }
 
-/// pathlib's parse of a POSIX path, second half: the parts, with empty and "." parts
-/// dropped ("a//./b" is "a/b"; ".." is kept).
 fn parts_of(spelling: &Path) -> Vec<&[u8]> {
     spelling
         .as_os_str()
@@ -43,14 +39,12 @@ fn joined(root: &[u8], parts: &[&[u8]]) -> PathBuf {
     PathBuf::from(OsString::from_vec(out))
 }
 
-/// What `pathlib.Path(spelling)` normalises to, so `Display` equals Python's `str(path)`.
 #[must_use]
 pub fn pure_path(spelling: &Path) -> PathBuf {
     let (root, parts) = (anchor(spelling), parts_of(spelling));
     joined(root, &parts)
 }
 
-/// `ancestry`: start and all its parents (as pathlib's `.parents` gives them).
 #[must_use]
 pub fn ancestry(start: &Path) -> Vec<PathBuf> {
     let (root, parts) = (anchor(start), parts_of(start));
@@ -63,7 +57,6 @@ pub fn ancestry(start: &Path) -> Vec<PathBuf> {
     ancestors
 }
 
-/// `repo_root`: the nearest ancestor containing `.git`.
 #[must_use]
 pub fn repo_root(start: &Path) -> Option<PathBuf> {
     ancestry(start)
@@ -71,8 +64,6 @@ pub fn repo_root(start: &Path) -> Option<PathBuf> {
         .find(|ancestor| ancestor.join(".git").exists())
 }
 
-/// `Path.resolve()` (non-strict `os.path.realpath`): absolute, with symlinks resolved
-/// as far as the path exists and "." and ".." collapsed.
 #[must_use]
 pub fn resolve(path: &Path) -> PathBuf {
     let absolute = if path.is_absolute() {
@@ -122,8 +113,6 @@ fn split(path: &Path) -> VecDeque<OsString> {
         .collect()
 }
 
-/// `PurePath.relative_to(other).as_posix()`, or None where Python raises `ValueError`.
-/// Both paths are compared part by part after pathlib's normalisation.
 #[must_use]
 pub fn relative_to(path: &Path, other: &Path) -> Option<String> {
     if anchor(path) != anchor(other) {

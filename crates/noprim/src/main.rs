@@ -1,5 +1,3 @@
-//! The `noprim` executable: a thin shell over [`noprim::cli::run`].
-
 use std::env::args_os;
 use std::process::ExitCode;
 

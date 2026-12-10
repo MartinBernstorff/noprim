@@ -1,8 +1,6 @@
-//! Port of `noprim_core.rules.top_type_return`.
 use crate::model::{CheckConfig, Preset, Site, Surface};
 use crate::rules::rule::{Rule, generic_message};
 
-/// NOPRIM005: a return annotated with a top type such as `Any`.
 pub const TOP_TYPE_RETURN: Rule = Rule {
     code: "NOPRIM005",
     name: "top-type-return",

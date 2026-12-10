@@ -1,5 +1,3 @@
-//! `--show-completion` and `--install-completion`, as Typer implements them: the shell
-//! is detected the way `shellingham` does, from the process's ancestors.
 use core::fmt::Write as _;
 use std::collections::BTreeMap;
 use std::env;
@@ -8,7 +6,6 @@ use std::io::{Error as IoError, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus};
 
-/// The process names `shellingham` recognises as shells.
 const SHELL_NAMES: [&str; 15] = [
     "sh",
     "bash",
@@ -27,16 +24,12 @@ const SHELL_NAMES: [&str; 15] = [
     "nu",
 ];
 
-/// How many ancestors `shellingham` looks at.
 const MAX_DEPTH: u8 = 10;
 
-/// The lowercased last component of a `/`-separated path.
 fn basename(path: &str) -> String {
     path.rsplit('/').next().unwrap_or(path).to_lowercase()
 }
 
-/// Ancestors of this process, starting with itself, as (args) — `/proc` first, `ps`
-/// as the fallback, ten deep.
 fn process_parents() -> Option<Vec<Vec<String>>> {
     if Path::new("/proc").is_dir() {
         proc_parents()
@@ -45,7 +38,6 @@ fn process_parents() -> Option<Vec<Vec<String>>> {
     }
 }
 
-/// The ancestors as `/proc` describes them.
 fn proc_parents() -> Option<Vec<Vec<String>>> {
     let mut chain = Vec::new();
     let mut pid = process::id().to_string();
@@ -68,7 +60,6 @@ fn proc_parents() -> Option<Vec<Vec<String>>> {
     Some(chain)
 }
 
-/// The ancestors as `ps` lists them.
 fn ps_parents() -> Option<Vec<Vec<String>>> {
     let output = Command::new("ps")
         .args(["-ww", "-o", "pid=", "-o", "ppid=", "-o", "args="])
@@ -102,7 +93,6 @@ fn ps_parents() -> Option<Vec<Vec<String>>> {
     Some(chain)
 }
 
-/// The shell one ancestor's arguments name, if they name one.
 fn shell_of(args: &[String], login_shell: Option<&str>) -> Option<String> {
     let (command, mut rest) = args.split_first()?;
     if let Some(login) = command.strip_prefix('-') {
@@ -132,7 +122,6 @@ fn shell_of(args: &[String], login_shell: Option<&str>) -> Option<String> {
     xonsh.then(|| "xonsh".into())
 }
 
-/// `shellingham.detect_shell()[0]`, or None where it raises.
 #[must_use]
 pub fn detect_shell(login_shell: Option<&str>) -> Option<String> {
     process_parents()?
@@ -140,7 +129,6 @@ pub fn detect_shell(login_shell: Option<&str>) -> Option<String> {
         .find_map(|args| shell_of(args, login_shell))
 }
 
-/// Typer's bash completion script template.
 const BASH: &str = r#"
 %(complete_func)s() {
     local IFS=$'\n'
@@ -153,7 +141,6 @@ const BASH: &str = r#"
 complete -o default -F %(complete_func)s %(prog_name)s
 "#;
 
-/// Typer's zsh completion script template.
 const ZSH: &str = r#"
 #compdef %(prog_name)s
 
@@ -164,10 +151,8 @@ const ZSH: &str = r#"
 compdef %(complete_func)s %(prog_name)s
 "#;
 
-/// Typer's fish completion script template.
 const FISH: &str = r#"complete --command %(prog_name)s --no-files --arguments "(env %(autocomplete_var)s=complete_fish _TYPER_COMPLETE_FISH_ACTION=get-args _TYPER_COMPLETE_ARGS=(commandline -cp) %(prog_name)s)" --condition "env %(autocomplete_var)s=complete_fish _TYPER_COMPLETE_FISH_ACTION=is-args _TYPER_COMPLETE_ARGS=(commandline -cp) %(prog_name)s""#;
 
-/// Typer's PowerShell completion script template.
 const POWERSHELL: &str = r#"
 Import-Module PSReadLine
 Set-PSReadLineKeyHandler -Chord Tab -Function MenuComplete
@@ -190,17 +175,11 @@ $scriptblock = {
 Register-ArgumentCompleter -Native -CommandName %(prog_name)s -ScriptBlock $scriptblock
 "#;
 
-/// The name of the environment variable a completion script sets for `prog_name`.
 #[must_use]
 pub fn complete_var(prog_name: &str) -> String {
     format!("_{}_COMPLETE", prog_name.replace('-', "_").to_uppercase())
 }
 
-/// `get_completion_script`.
-///
-/// # Errors
-///
-/// The "not supported" message, for a shell Typer has no script for.
 pub fn script(prog_name: &str, shell: &str) -> Result<String, String> {
     let template = match shell {
         "bash" => BASH,
@@ -222,12 +201,10 @@ pub fn script(prog_name: &str, shell: &str) -> Result<String, String> {
         .to_owned())
 }
 
-/// The user's home directory, as `Path.home()` reads `HOME`.
 fn home() -> PathBuf {
     PathBuf::from(env::var_os("HOME").unwrap_or_default())
 }
 
-/// Writes `contents` to `path`, creating its parent directories first.
 fn write_creating_parent(path: &Path, contents: &str) -> Result<(), IoError> {
     if let Some(parent) = path.parent() {
         create_dir_all(parent)?;
@@ -235,7 +212,6 @@ fn write_creating_parent(path: &Path, contents: &str) -> Result<(), IoError> {
     write_file(path, contents)
 }
 
-/// `install_bash`: sources the script from `~/.bashrc`.
 fn install_bash(prog_name: &str) -> Result<PathBuf, IoError> {
     let completion_path = home()
         .join(".bash_completions")
@@ -255,7 +231,6 @@ fn install_bash(prog_name: &str) -> Result<PathBuf, IoError> {
     Ok(completion_path)
 }
 
-/// `install_zsh`: enables `compinit` in `~/.zshrc` and writes the script to `~/.zfunc`.
 fn install_zsh(prog_name: &str) -> Result<PathBuf, IoError> {
     let zshrc = home().join(".zshrc");
     let mut content = read_to_string(&zshrc).unwrap_or_default();
@@ -272,7 +247,6 @@ fn install_zsh(prog_name: &str) -> Result<PathBuf, IoError> {
     Ok(path)
 }
 
-/// `install_fish`: writes the script to fish's completions directory.
 fn install_fish(prog_name: &str) -> Result<PathBuf, IoError> {
     let path = home().join(format!(".config/fish/completions/{prog_name}.fish"));
     let contents = format!("{}\n", script(prog_name, "fish").unwrap_or_default());
@@ -280,9 +254,7 @@ fn install_fish(prog_name: &str) -> Result<PathBuf, IoError> {
     Ok(path)
 }
 
-/// `install_powershell`: appends the script to the shell's `$profile`.
 fn install_powershell(prog_name: &str, shell: &str) -> Result<PathBuf, IoError> {
-    // Typer ignores whether relaxing the execution policy worked.
     let _policy: Result<ExitStatus, IoError> = Command::new(shell)
         .args([
             "-Command",
@@ -304,15 +276,8 @@ fn install_powershell(prog_name: &str, shell: &str) -> Result<PathBuf, IoError> 
     Ok(path)
 }
 
-/// What `install` did: the shell and the path written, or the stdout message for a
-/// shell it cannot install into.
 pub type Installed = Result<(String, PathBuf), String>;
 
-/// `install()`.
-///
-/// # Errors
-///
-/// Any I/O error writing the script or the shell's configuration.
 pub fn install(prog_name: &str, shell: Option<String>) -> Result<Installed, IoError> {
     let Some(name) = shell else {
         return Ok(Err("Shell None is not supported.".into()));

@@ -1,8 +1,3 @@
-//! OWNER: agent B. Port of `noprim_core.checker`.
-//!
-//! Walks module and class bodies (never into `if`/`try`/`with` blocks, exactly as the
-//! Python does) collecting annotation sites, then asks every enabled rule, in registry
-//! order, whether it fires at each site.
 use core::iter;
 use std::collections::BTreeSet;
 
@@ -21,8 +16,6 @@ use crate::suppression::{
 };
 use crate::unparse::unparse;
 
-/// Where the walk currently is. The class chain is here rather than derived from the
-/// qualname because only the walk can tell a class segment from a function's.
 #[derive(Clone)]
 struct Enclosing {
     qualname: Qualname,
@@ -51,8 +44,6 @@ impl Enclosing {
     }
 }
 
-/// The walk's state. It owns a copy of the source and of `extend-root-models` so it
-/// needs no lifetime.
 struct Walk {
     source: String,
     root_models: Vec<String>,
@@ -101,8 +92,6 @@ fn attribute_name(decorator: &Expr) -> SymbolName {
     }
 }
 
-// Matched on the attribute the app object is asked for, so it holds however that object
-// is named — and a bare `@command`, which typer never spells, stays checked.
 fn typer_owns_parameters(function: &StmtFunctionDef) -> bool {
     function
         .decorator_list
@@ -111,9 +100,6 @@ fn typer_owns_parameters(function: &StmtFunctionDef) -> bool {
         .any(|name| name.0 == "command" || name.0 == "callback")
 }
 
-/// `re.sub(r"^.*[/\\]", "", filename).removesuffix(".py")`, then a test_ prefix or a
-/// _test suffix. The regex drops everything through the last separator of the first
-/// line, since `.` stops at a newline.
 fn is_pytest_module(filename: &Filename) -> bool {
     let name = filename.0.as_str();
     let first_line = name.split('\n').next().unwrap_or_default();
@@ -145,8 +131,6 @@ fn parameter_owner(function: &StmtFunctionDef, in_pytest_module: bool) -> Owner 
     Owner::Author
 }
 
-/// Python's `arguments` order: positional-only, positional, keyword-only, then `*args`
-/// and `**kwargs` (ruff stores `*args` before the keyword-only ones).
 fn parameters(function: &StmtFunctionDef) -> Vec<&ruff_python_ast::Parameter> {
     let arguments = &function.parameters;
     arguments
@@ -170,7 +154,6 @@ fn overloaded_names(body: &[Stmt]) -> BTreeSet<String> {
 }
 
 impl Walk {
-    /// A site the author owns; a parameter's owner is set by the caller.
     fn site(
         &self,
         annotation: &Expr,
@@ -258,7 +241,6 @@ impl Walk {
     }
 }
 
-/// Every annotation site in the module, in walk order. Exposed for the oracle diff.
 pub fn sites(
     module: &ruff_python_ast::ModModule,
     source: &str,
@@ -330,15 +312,12 @@ fn suppressions(source: &str, sites: &[Site], config: &CheckConfig) -> Suppressi
                     .any(|name| patterns_match(&config.ignored_inner_classes, name))
         }),
         pytest_owned: owned(sites, |site| site.owner == Owner::Pytest),
-        // Only bool: click decides flag-ness from the annotation being literally bool,
-        // while a str option can still become an enum or a typer.Option(parser=...).
         typer_owned: owned(sites, |site| {
             config.exempt_typer_args && site.owner == Owner::Typer && site.names.are_only("bool")
         }),
     }
 }
 
-/// The rules the selection enables, in registry order.
 fn enabled(config: &CheckConfig) -> Vec<&'static Rule> {
     RULES
         .iter()
@@ -346,11 +325,6 @@ fn enabled(config: &CheckConfig) -> Vec<&'static Rule> {
         .collect()
 }
 
-/// Port of `check_source`. Parses with `crate::parse::module`.
-///
-/// # Errors
-///
-/// The syntax error `ast.parse` raises when the source does not parse.
 pub fn check_source(
     source: &str,
     filename: &Filename,
@@ -820,7 +794,6 @@ mod tests {
         }
     }
 
-    /// Checked against Python's `re.sub(r"^.*[/\\]", "", ...)`.
     #[test]
     fn pytest_module_names() {
         for (filename, expected) in [
@@ -1061,7 +1034,6 @@ mod tests {
         assert_eq!(found, [("test_walks.tmp_path", SuppressionReason::Pytest)]);
     }
 
-    /// Sources under the typer exemption, with the qualnames still reported.
     const TYPER_CASES: &[(&str, &[&str])] = &[
         (
             "@app.command()\ndef ship(force: bool = False) -> None: ...\n",
@@ -1162,9 +1134,6 @@ mod tests {
     }
 }
 
-/// Diffs the Rust port against `tests/oracle/expected.json`, which
-/// `tests/oracle/dump_checker.py` writes from the Python implementation. Regenerate it
-/// with `uv run python crates/noprim/tests/oracle/dump_checker.py > .../expected.json`.
 #[cfg(test)]
 mod oracle_tests {
     use super::*;
@@ -1257,7 +1226,6 @@ mod oracle_tests {
         value.map(Value::to_string).unwrap_or_default()
     }
 
-    /// Element by element where both sides are arrays, whole values otherwise.
     fn key_mismatches(name: &str, key: &str, got: &Value, want: &Value) -> Vec<String> {
         let (Some(Value::Array(got_items)), Some(Value::Array(want_items))) =
             (got.get(key), want.get(key))

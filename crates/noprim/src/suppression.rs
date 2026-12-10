@@ -1,7 +1,3 @@
-//! OWNER: agent B. Port of `noprim_core.suppression`.
-//!
-//! The value types (`SuppressionReason`, `SuppressedViolation`, `SuppressionOutcome`)
-//! live in `model.rs`; this module reads the comments and decides the reasons.
 use core::ops::Range;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -16,33 +12,25 @@ use crate::model::{
     Surface, Violation,
 };
 
-/// Python's `\s` (and `str.isspace`) for `str` patterns: Unicode `White_Space` plus the
-/// four information separators U+001C..U+001F, which Rust's `\s` leaves out.
 const PY_SPACE: &str = r"[\s\x{1C}-\x{1F}]";
 
 fn is_py_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
 }
 
-/// `str.strip()` with no arguments.
 fn py_strip(text: &str) -> &str {
     text.trim_matches(is_py_space)
 }
 
-/// `None` is a comment that wrote no brackets at all, which speaks for every rule.
-/// Brackets narrow the suppression, so empty brackets narrow it to nothing.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IgnoredCodes(pub Option<BTreeSet<RuleCode>>);
 
 impl IgnoredCodes {
-    /// Whether the comment suppresses `code`.
     #[must_use]
     pub fn covers(&self, code: &RuleCode) -> bool {
         self.0.as_ref().is_none_or(|codes| codes.contains(code))
     }
 
-    /// Two comments read as one: every code either names, or every rule if either
-    /// names no codes.
     #[must_use]
     pub fn merged(&self, other: &Self) -> Self {
         match (&self.0, &other.0) {
@@ -52,17 +40,13 @@ impl IgnoredCodes {
     }
 }
 
-/// What a suppression comment speaks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// `# noprim: ignore`: the line it is on.
     Line,
-    /// `# noprim: ignore-file`: the whole file.
     File,
 }
 
 impl Scope {
-    /// The word the comment spells the scope with.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -71,7 +55,6 @@ impl Scope {
         }
     }
 
-    /// `#\s*noprim:\s*{re.escape(scope)}\s*(?:\[(?P<codes>[^]]*)])?\s*$`, searched.
     #[expect(
         clippy::expect_used,
         reason = "the pattern is built from constants, and every test that reads a comment compiles it"
@@ -85,8 +68,6 @@ impl Scope {
         };
         cell.get_or_init(|| {
             let space = PY_SPACE;
-            // `$` in Python also matches before a final "\n", but the `\s*` before it
-            // already consumes one, so plain end-of-text is equivalent.
             Regex::new(&format!(
                 r"#{space}*noprim:{space}*{scope}{space}*(?:\[(?P<codes>[^\]]*)\])?{space}*\z",
                 scope = regex::escape(self.as_str()),
@@ -96,15 +77,10 @@ impl Scope {
     }
 }
 
-/// The text of a COMMENT token, `#` included.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Comment(pub String);
 
 impl Comment {
-    /// The codes the comment suppresses in `scope`, or `None` if it is no suppression.
-    ///
-    /// Anchored to end-of-line so a suppression cannot hide behind trailing prose.
-    /// Searched, not matched, so it can stack after another tool's suppression.
     #[must_use]
     pub fn ignored_codes(&self, scope: Scope) -> Option<IgnoredCodes> {
         let found = scope.grammar().captures(&self.0)?;
@@ -123,33 +99,24 @@ impl Comment {
     }
 }
 
-/// What the two parsers read from `tokenize.generate_tokens`: every COMMENT token, with
-/// the line it starts on, and the line of the first token that is not a COMMENT, NL,
-/// NEWLINE or ENDMARKER.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Tokens {
-    /// Every comment, with the 1-based line it starts on.
     pub comments: Vec<(u32, Comment)>,
-    /// The line of the first token that is code, if any is.
     pub first_code_line: Option<u32>,
 }
 
-/// 1-based line of a byte offset, where "\n", "\r\n" and a lone "\r" each end a line,
-/// as `CPython`'s tokenizer (which translates newlines) counts them.
 #[derive(Debug)]
 pub struct Lines {
     starts: Vec<usize>,
 }
 
 impl Lines {
-    /// Indexes where every line of `source` starts.
     #[must_use]
     pub fn new(source: &str) -> Self {
         let bytes = source.as_bytes();
         let mut starts = vec![0_usize];
         for (index, byte) in bytes.iter().enumerate() {
             let next = index.strict_add(1);
-            // "\r\n" ends its line at the "\n".
             let ends_line = *byte == b'\n' || (*byte == b'\r' && bytes.get(next) != Some(&b'\n'));
             if ends_line {
                 starts.push(next);
@@ -158,12 +125,9 @@ impl Lines {
         Self { starts }
     }
 
-    /// (1-based line, 0-based byte column). Both saturate at `u32::MAX`, which only a
-    /// source of more than 4 GiB could reach.
     #[must_use]
     pub fn locate(&self, offset: usize) -> (u32, u32) {
         let line = self.starts.partition_point(|start| *start <= offset);
-        // The first line starts at 0, so `line` is at least 1.
         let start = self
             .starts
             .get(..line)
@@ -177,13 +141,6 @@ impl Lines {
     }
 }
 
-/// Port of `tokens_in`: the caller tokenizes once and hands the stream to both parsers.
-///
-/// Uses ruff's lexer, which agrees with `CPython`'s tokenizer on what is a comment (not
-/// inside a string, but inside an f-string replacement field) for any source
-/// `ast.parse` accepts, which is the only source `check_source` tokenizes. INDENT and
-/// DEDENT count as code in Python, but neither can precede the first real token of
-/// valid source.
 #[must_use]
 pub fn tokens_in(source: &str) -> Tokens {
     let parsed = ruff_python_parser::parse_unchecked(source, ParseOptions::from(Mode::Module));
@@ -194,7 +151,6 @@ pub fn tokens_in(source: &str) -> Tokens {
         let range = token.range();
         if kind == TokenKind::Comment {
             let (line, _) = lines.locate(range.start().to_usize());
-            // A token's range always lies on character boundaries of its source.
             let text = source.get(Range::<usize>::from(range)).unwrap_or_default();
             tokens.comments.push((line, Comment(text.to_owned())));
             continue;
@@ -210,12 +166,10 @@ pub fn tokens_in(source: &str) -> Tokens {
     tokens
 }
 
-/// The `# noprim: ignore` comments of a file, by line.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoredLines(pub BTreeMap<u32, IgnoredCodes>);
 
 impl IgnoredLines {
-    /// Reads the line suppressions out of a file's comments.
     #[must_use]
     pub fn parse(tokens: &Tokens) -> Self {
         let mut lines = BTreeMap::new();
@@ -227,7 +181,6 @@ impl IgnoredLines {
         Self(lines)
     }
 
-    /// Whether a comment on the violation's line suppresses it.
     #[must_use]
     pub fn covers(&self, violation: &Violation) -> bool {
         self.0
@@ -236,16 +189,12 @@ impl IgnoredLines {
     }
 }
 
-/// The `# noprim: ignore-file` comments of a file, merged; `None` if there are none.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IgnoredFile(pub Option<IgnoredCodes>);
 
 impl IgnoredFile {
-    /// Reads the file suppression out of a file's leading comments.
     #[must_use]
     pub fn parse(tokens: &Tokens) -> Self {
-        // Only the leading block speaks for the module: past the first statement a
-        // comment sits beside code, and belongs to that line.
         let boundary = tokens.first_code_line;
         Self(
             tokens
@@ -257,7 +206,6 @@ impl IgnoredFile {
         )
     }
 
-    /// Whether the file suppression covers the violation.
     #[must_use]
     pub fn covers(&self, violation: &Violation) -> bool {
         self.0
@@ -266,40 +214,27 @@ impl IgnoredFile {
     }
 }
 
-/// The walk is the only place that can see who chose an annotation, so it hands over
-/// the qualnames rather than the tree these readings would each have to walk again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OwnedQualnames(pub BTreeSet<Qualname>);
 
 impl OwnedQualnames {
-    /// Whether the violation's qualname is one of these.
     #[must_use]
     pub fn covers(&self, violation: &Violation) -> bool {
         self.0.contains(&violation.qualname)
     }
 }
 
-/// Everything that can suppress a violation in one file.
 #[derive(Clone, Debug, Default)]
 pub struct Suppressions {
-    /// The file's `# noprim: ignore-file` comments.
     pub file: IgnoredFile,
-    /// The file's `# noprim: ignore` comments.
     pub lines: IgnoredLines,
-    /// `ignore-param-names`.
     pub parameter_names: NamePatterns,
-    /// `ignore-attribute-names`.
     pub attribute_names: NamePatterns,
-    /// Sites whose annotation an enclosing class dictates.
     pub inner_class_owned: OwnedQualnames,
-    /// Parameters pytest injects (fixtures).
     pub pytest_owned: OwnedQualnames,
-    /// Parameters typer parses from the command line.
     pub typer_owned: OwnedQualnames,
 }
 
-/// `NamePatterns.matches`, skipping the compile when there is nothing to match: an empty
-/// `PathSpec` matches nothing.
 #[must_use]
 pub fn patterns_match(patterns: &NamePatterns, name: &Qualname) -> bool {
     !patterns.is_empty() && patterns.matches(name)
@@ -310,7 +245,6 @@ impl Suppressions {
         let patterns = match violation.surface {
             Surface::Parameter => &self.parameter_names,
             Surface::Attribute => &self.attribute_names,
-            // A return type carries the function's name, not a symbol name of its own.
             Surface::Return => return false,
         };
         patterns_match(patterns, &violation.qualname.leaf())
@@ -329,7 +263,6 @@ impl Suppressions {
         None
     }
 
-    /// Why the violation is suppressed, in order of precedence; `None` if it is not.
     #[must_use]
     pub fn reason_for(&self, violation: &Violation) -> Option<SuppressionReason> {
         if self.file.covers(violation) {
@@ -344,7 +277,6 @@ impl Suppressions {
         self.owner_reason(violation)
     }
 
-    /// Splits violations into the reported and the suppressed, keeping their order.
     #[must_use]
     pub fn apply(&self, violations: Vec<Violation>) -> SuppressionOutcome {
         let mut outcome = SuppressionOutcome::default();
@@ -583,7 +515,6 @@ mod tests {
         ))
     }
 
-    /// Cases checked against Python's `re` by `tests/oracle/dump_checker.py --grammar`.
     #[test]
     fn grammar_follows_python_re() {
         let all = Some(IgnoredCodes(None));
@@ -631,7 +562,6 @@ mod tests {
         )
     }
 
-    /// Cases checked against `tokenize.generate_tokens` (see `tests/oracle`).
     #[test]
     fn tokens_follow_python_tokenize() {
         let comment = |line: u32, text: &str| (line, text.to_owned());

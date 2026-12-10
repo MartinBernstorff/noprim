@@ -1,11 +1,7 @@
-//! String literal handling from `Parser/string_parser.c` and the string helpers of
-//! `Parser/action_helpers.c`: only the parts that can raise.
-
 use super::actions::{arg, count, kind_of, pos_of, seq};
 use super::peg::{Parser, Pos, Terminal, Value};
 use super::warnings::{Action, SyntaxWarning};
 
-/// The C identifier a `Constant` node carries as its first argument, or empty.
 fn tag(value: &Value) -> String {
     if let Value::Ident(name) = arg(value, 0) {
         name.to_owned()
@@ -14,7 +10,6 @@ fn tag(value: &Value) -> String {
     }
 }
 
-/// `UnicodeDecodeError.__str__` for the `unicodeescape` codec.
 fn unicode_error(body: &[u8], start: usize, end: usize, reason: &str) -> String {
     if end == start.strict_add(1)
         && let Some(byte) = body.get(start)
@@ -30,8 +25,6 @@ fn unicode_error(body: &[u8], start: usize, end: usize, reason: &str) -> String 
     }
 }
 
-/// A decoded literal: the buffer `CPython` decoded and the offset in it of the first
-/// invalid escape (the character after the backslash, or an octal escape's digits).
 #[derive(Debug)]
 pub struct Decoded {
     buf: Vec<u8>,
@@ -40,21 +33,12 @@ pub struct Decoded {
 
 const VALID_ESCAPES: &[u8] = b"\n\\'\"bfnrtva";
 
-/// `decode_unicode_with_escapes`: Err is the error message when decoding fails.
-///
-/// # Errors
-///
-/// The `SyntaxError` message `CPython` gives for the first escape it cannot decode.
 pub fn decode_unicode(source: &[u8]) -> Result<Decoded, String> {
-    // Non-ASCII characters become `\UXXXXXXXX` first, and positions in the error
-    // refer to that rewritten buffer.
     let buf = escape_non_ascii(source);
     let first_invalid = scan_unicode_escapes(&buf)?;
     Ok(Decoded { buf, first_invalid })
 }
 
-/// `decode_unicode_with_escapes`'s first pass: every non-ASCII character as a
-/// `\UXXXXXXXX` escape, and a backslash before one (or at the end) as `\`.
 fn escape_non_ascii(source: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(source.len().saturating_mul(2));
     let mut rest = source;
@@ -71,7 +55,6 @@ fn escape_non_ascii(source: &[u8]) -> Vec<u8> {
                 Some(_) => {}
             }
         }
-        // The byte after a backslash is copied as it is, even another backslash.
         let Some((&byte, after)) = rest.split_first() else {
             break;
         };
@@ -93,14 +76,11 @@ fn escape_non_ascii(source: &[u8]) -> Vec<u8> {
     buf
 }
 
-/// The offset of the next backslash at or after `from` in `bytes`.
 fn next_backslash(bytes: &[u8], from: usize) -> Option<usize> {
     let offset = bytes.get(from..)?.iter().position(|&byte| byte == b'\\')?;
     Some(from.strict_add(offset))
 }
 
-/// `decode_unicode_with_escapes`'s second pass over the rewritten buffer: the offset
-/// of the first invalid escape, or the message of the first undecodable one.
 fn scan_unicode_escapes(buf: &[u8]) -> Result<Option<usize>, String> {
     let mut first_invalid = None;
     let mut cursor = 0;
@@ -137,8 +117,6 @@ fn scan_unicode_escapes(buf: &[u8]) -> Result<Option<usize>, String> {
     Ok(first_invalid)
 }
 
-/// An octal escape whose first digit `first` was read and whose further digits start
-/// at `after`: its value, and the offset past its last digit.
 fn octal_escape(bytes: &[u8], first: u8, after: usize) -> (u32, usize) {
     let following = bytes
         .get(after..)
@@ -157,8 +135,6 @@ fn octal_escape(bytes: &[u8], first: u8, after: usize) -> (u32, usize) {
     (value, end)
 }
 
-/// A `\N{name}` escape starting at `start` whose `N` ends before `after`: the offset
-/// past it, or the error for a malformed escape or an unknown name.
 fn named_escape_end(buf: &[u8], start: usize, after: usize) -> Result<usize, String> {
     const MALFORMED: &str = "malformed \\N character escape";
     let Some(&brace) = buf.get(after) else {
@@ -190,8 +166,6 @@ fn named_escape_end(buf: &[u8], start: usize, after: usize) -> Result<usize, Str
     }
 }
 
-/// A `\x`, `\u` or `\U` escape starting at `start` whose `digits` hex digits start at
-/// `after`: the offset past them, or `message` when they are not all there.
 fn hex_escape_end(
     buf: &[u8],
     start: usize,
@@ -217,7 +191,6 @@ fn hex_escape_end(
     Ok(end)
 }
 
-/// `_PyBytes_DecodeEscape2`: Err is the error message when decoding fails.
 fn decode_bytes(source: &[u8]) -> Result<Decoded, String> {
     let is_hex = |offset: usize| source.get(offset).is_some_and(u8::is_ascii_hexdigit);
     let mut first_invalid = None;
@@ -254,7 +227,6 @@ fn decode_bytes(source: &[u8]) -> Result<Decoded, String> {
     })
 }
 
-/// The body of a string token, without prefix and quotes, plus (bytes, raw) flags.
 fn body(text: &[u8]) -> (&[u8], bool, bool) {
     let prefix_len = text
         .iter()
@@ -272,8 +244,6 @@ fn body(text: &[u8]) -> (&[u8], bool, bool) {
     (inner, bytes, raw)
 }
 
-/// The position of the escape at `at` in a literal whose token starts at `token_line`,
-/// `token_col`: lines and columns advance over the literal's bytes before it.
 fn escape_position(before: &[u8], token_line: u32, token_col: i64) -> (u32, i64) {
     let mut lineno = token_line;
     let mut col = token_col;
@@ -288,8 +258,6 @@ fn escape_position(before: &[u8], token_line: u32, token_col: i64) -> (u32, i64)
     (lineno, col)
 }
 
-/// The message `warn_invalid_escape_sequence` gives for the escape starting with
-/// `escaped`, whose octal digits (if any) start `tail`.
 fn invalid_escape_message(escaped: u8, tail: &[u8]) -> String {
     if (b'4'..=b'7').contains(&escaped) {
         let digits = String::from_utf8_lossy(tail.get(..3).unwrap_or(tail)).into_owned();
@@ -299,38 +267,21 @@ fn invalid_escape_message(escaped: u8, tail: &[u8]) -> String {
     }
 }
 
-/// The string helpers of `Parser/action_helpers.c`, run against the parser.
 pub trait StringHelpers {
-    /// `warn_invalid_escape_sequence`: warn about `decoded`'s first invalid escape, as
-    /// raised against token `index`. False when the filters make it an error, which
-    /// is then raised.
     fn warn_invalid_escape(&mut self, decoded: &Decoded, index: usize) -> bool;
 
-    /// How many of token `index`'s leading quote characters match its first one: the
-    /// columns its opening quotes take, when it starts with a quote.
     fn quote_len(&self, index: usize) -> i64;
 
-    /// Whether a literal decoded cleanly: on a decoding error raise it, and warn about
-    /// (or, when the filters say so, raise) its first invalid escape against token
-    /// `reported`.
     fn accept_decoded(&mut self, decoded: Result<Decoded, String>, reported: usize) -> bool;
 
-    /// `_PyPegen_constant_from_string`.
     fn constant_from_string(&mut self, token: &Value) -> Value;
 
-    /// `_PyPegen_concatenate_strings`.
     fn concatenate(&mut self, strings: &Value, pos: Option<Pos>) -> Value;
 
-    /// `_PyPegen_joined_str`, which decodes the literal parts of an f-string.
     fn joined_str(&mut self, start: &Value, parts: &Value, end: &Value) -> Value;
 
-    /// `_PyPegen_decoded_constant_from_token`, for the literal parts of format specs.
-    ///
-    /// `CPython` lets the `UnicodeDecodeError` itself escape here; a `SyntaxError` is the
-    /// closest this port can say.
     fn decoded_constant(&mut self, token: &Value) -> Value;
 
-    /// `_PyPegen_formatted_value`: conversion characters must be one of s, r, a.
     fn formatted_value(&mut self, values: &[Value], pos: Option<Pos>) -> Value;
 }
 
@@ -356,7 +307,6 @@ impl StringHelpers for Parser<'_> {
             Terminal::FstringMiddle | Terminal::FstringEnd
         ) && matches!(escaped, b'{' | b'}')
         {
-            // The tokenizer has already warned about these.
             return true;
         }
         let msg = invalid_escape_message(escaped, tail);
@@ -491,7 +441,6 @@ impl StringHelpers for Parser<'_> {
             if raw || !literal.contains(&b'\\') {
                 continue;
             }
-            // `_PyPegen_decode_fstring_part` reports against the closing token.
             let reported = if let Value::Tok(end_index) = *end {
                 end_index
             } else {

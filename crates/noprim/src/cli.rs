@@ -1,10 +1,3 @@
-//! OWNER: agent E. Port of `noprim_cli.main`: the Typer app as it behaves through
-//! Typer 0.27's vendored click, including the rich-formatted help and errors.
-//!
-//! Parsing is click's `_OptionParser`, processing order is click's
-//! `iter_params_for_processing`, and every line printed goes through the same rich
-//! layout Typer uses (see `cli::rich`), so help, usage errors and their framing match
-//! the Python CLI byte for byte.
 pub mod completion;
 pub mod env;
 pub mod python;
@@ -35,32 +28,21 @@ use std::time::Instant;
 
 const GROUP_HELP: &str = "Find function parameters annotated with primitive types.";
 
-/// A settings field as the help reads it: (name, description, repeatable).
 pub type Field = (&'static str, &'static str, bool);
 
-/// `Settings::fields`, consulted only when help is rendered.
 pub type Fields = dyn Fn() -> Vec<Field>;
 
-/// What a run printed and how it exits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Output {
-    /// Everything printed to stdout.
     pub stdout: String,
-    /// Everything printed to stderr.
     pub stderr: String,
-    /// The exit code.
     pub code: i32,
 }
 
-/// Runs the CLI, flushing everything it printed, and returns the exit code.
 #[must_use]
 pub fn run(os_args: Vec<OsString>) -> ExitCode {
-    // The interpreter applies PYTHONWARNINGS at startup, complaining about bad options
-    // before anything else runs.
     let pythonwarnings = var_os("PYTHONWARNINGS").map(|value| value.to_string_lossy().into_owned());
     for complaint in configure_warnings(pythonwarnings.as_deref()) {
-        // Unbuffered, like the interpreter's own warning output; a stderr that cannot
-        // be written to is reported by the final write below.
         let _unwritten: Result<(), IoError> = writeln!(stderr(), "{complaint}");
     }
     let env = Environment::from_process();
@@ -82,17 +64,12 @@ pub fn run(os_args: Vec<OsString>) -> ExitCode {
         (Err(error), _) | (_, Err(error)) if error.kind() == IoErrorKind::BrokenPipe => 1_i32,
         _ => output.code,
     };
-    // Every code the CLI produces is 0, 1 or 2, so none is out of range.
     u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
-// ------------------------------------------------------------------------ parameters
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
-    /// `list[str]`: `multiple=True`, `<str>`.
     Strings,
-    /// A bool flag; `secondary` holds the off switch if there is one.
     Flag,
     Choice(&'static [&'static str]),
     Path,
@@ -105,7 +82,6 @@ struct Opt {
     secondary: &'static [&'static str],
     kind: Kind,
     help: Option<&'static str>,
-    /// Help taken from the settings field of the same name.
     from_settings: bool,
     default_help: Option<&'static str>,
 }
@@ -260,7 +236,6 @@ enum Command {
     Check,
 }
 
-/// The click context: which command, under which program name.
 #[derive(Clone, Debug)]
 struct Ctx {
     command: Command,
@@ -282,7 +257,6 @@ impl Ctx {
         }
     }
 
-    /// `ctx.get_usage()`: click's `HelpFormatter.write_usage`, newline stripped.
     fn usage(&self, env: &Environment) -> String {
         let width = env.usage_width();
         let prefix = format!("Usage: {} ", self.command_path());
@@ -306,13 +280,10 @@ impl Ctx {
     }
 }
 
-// ------------------------------------------------------------------------ errors
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum ErrorKind {
     Usage,
     NoSuchOption(Vec<String>),
-    /// `BadParameter`, with the parameter hint if click attached one.
     BadParameter(Option<String>),
 }
 
@@ -358,8 +329,6 @@ impl UsageError {
         }
     }
 
-    /// `rich_utils.rich_format_error` (or click's `UsageError.show` without rich),
-    /// then `sys.exit(2)`.
     fn output(&self, env: &Environment) -> Output {
         if !env.use_rich() {
             let mut stderr = String::new();
@@ -404,8 +373,6 @@ impl UsageError {
     }
 }
 
-// ------------------------------------------------------------------------ parser
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Parsed {
     Flag(bool),
@@ -446,7 +413,6 @@ impl State {
     }
 }
 
-/// `_split_opt`: (prefix, rest).
 fn split_opt(opt: &str) -> (&str, &str) {
     let mut chars = opt.chars();
     let Some(first) = chars.next() else {
@@ -461,7 +427,6 @@ fn split_opt(opt: &str) -> (&str, &str) {
     } else {
         width
     };
-    // Both candidate lengths end on a character boundary.
     opt.split_at_checked(prefix_len).unwrap_or(("", opt))
 }
 
@@ -470,8 +435,6 @@ fn is_short(opt: &str) -> bool {
     prefix.chars().count() == 1 && rest.chars().count() == 1
 }
 
-/// One option name as the parser registers it: the name, its parameter, and the
-/// constant a flag stores (`True` for opts, `False` for secondary opts).
 struct Registered {
     name: &'static str,
     opt: &'static Opt,
@@ -526,8 +489,6 @@ impl<'ctx> Parser<'ctx> {
         self.parse_in_place(&mut args.to_vec())
     }
 
-    /// click's `parse_args` consumes the very list it is given, and Typer's command
-    /// resolution reads that list afterwards, so the consumption is observable.
     fn parse_in_place(&self, args: &mut Vec<String>) -> Result<State, UsageError> {
         let mut state = State {
             rargs: take(args),
@@ -633,7 +594,6 @@ impl<'ctx> Parser<'ctx> {
                 Self::process(registered, None, state);
                 continue;
             }
-            // The rest of the word is this option's value.
             let attached = remaining.as_str();
             let stop = !attached.is_empty();
             if stop {
@@ -665,8 +625,6 @@ impl<'ctx> Parser<'ctx> {
     }
 }
 
-// ------------------------------------------------------------------------ help
-
 fn option_help(opt: &Opt, fields: &Fields) -> String {
     if opt.from_settings {
         let (_, description, repeatable) = fields()
@@ -681,12 +639,10 @@ fn option_help(opt: &Opt, fields: &Fields) -> String {
     opt.help.unwrap_or("").to_owned()
 }
 
-/// `_make_rich_text(text=..., markup_mode="rich")`.
 fn rich_text(text: &str, style: Option<Style>) -> Text {
     rich::option_highlighter(&rich::from_markup(&python::cleandoc(text), style))
 }
 
-/// `_get_parameter_help`.
 fn parameter_help(help: &str, default: Option<&str>) -> Renderable {
     let mut items = Vec::new();
     if !help.is_empty() {
@@ -776,7 +732,6 @@ fn option_row(opt: &Opt, fields: &Fields) -> Vec<Renderable> {
     ]
 }
 
-/// `--help`: the help page and click's extra blank `echo`, exit 0.
 fn help_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     if env.use_rich() {
         exit(
@@ -793,8 +748,6 @@ fn help_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     }
 }
 
-/// `no_args_is_help`: rich prints the page while the error is built; plain click
-/// echoes it to stderr. Either way, exit 2.
 fn no_args_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     if env.use_rich() {
         exit(help_output(ctx, env, fields), String::new(), 2)
@@ -807,14 +760,12 @@ fn no_args_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     }
 }
 
-/// click's `join_options`: shortest prefix first.
 fn join_options(opts: &[&str]) -> String {
     let mut sorted: Vec<&str> = opts.to_vec();
     sorted.sort_by_key(|name| split_opt(name).0.chars().count());
     sorted.join(", ")
 }
 
-/// click's `HelpFormatter.write_dl` at the given indent.
 fn write_dl(rows: &[(String, String)], width: usize, indent: usize) -> String {
     let mut out = String::new();
     let first_width = rows
@@ -824,7 +775,6 @@ fn write_dl(rows: &[(String, String)], width: usize, indent: usize) -> String {
         .unwrap_or(0);
     let first_col = first_width.min(30).strict_add(2);
     let margin = " ".repeat(first_col.strict_add(indent));
-    // `max(width - first_col - 2, 10)`.
     let text_width = width.saturating_sub(first_col).saturating_sub(2).max(10);
     for (first, second) in rows {
         write!(out, "{}{first}", " ".repeat(indent)).unwrap_or_default();
@@ -841,7 +791,6 @@ fn write_dl(rows: &[(String, String)], width: usize, indent: usize) -> String {
         }
         let wrapped = python::wrap_paragraphs(second, text_width, "", "");
         let mut lines = wrapped.lines();
-        // No lines at all still ends the row.
         writeln!(out, "{}", lines.next().unwrap_or("")).unwrap_or_default();
         for line in lines {
             writeln!(out, "{margin}{line}").unwrap_or_default();
@@ -850,13 +799,11 @@ fn write_dl(rows: &[(String, String)], width: usize, indent: usize) -> String {
     out
 }
 
-/// One `HelpFormatter.section` of `write_dl` rows, two spaces in.
 fn write_section(out: &mut String, name: &str, rows: &[(String, String)], width: usize) {
     write!(out, "\n{name}:\n").unwrap_or_default();
     out.push_str(&write_dl(rows, width, 2));
 }
 
-/// click's `Command.get_help` as Typer formats it with rich disabled.
 fn plain_help(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     let width = env.usage_width();
     let mut out = format!("{}\n", ctx.usage(env));
@@ -914,7 +861,6 @@ fn plain_help(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     out.trim_end_matches('\n').to_owned()
 }
 
-/// `rich_utils.rich_format_help`, printed to stdout.
 fn help_output(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     let console = env.rich_console(false);
     let mut out = String::new();
@@ -948,7 +894,6 @@ fn help_output(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     out
 }
 
-/// The `Arguments` panel of `check --help`: the one `paths` argument.
 fn arguments_panel() -> Renderable {
     let mut types = Text::new("", rich::get_style("bold yellow"));
     types.overflow = Some(rich::Overflow::Fold);
@@ -964,7 +909,6 @@ fn arguments_panel() -> Renderable {
     options_panel("Arguments", vec![row])
 }
 
-/// The `Commands` panel of the group's help: the one `check` command.
 fn commands_panel() -> Renderable {
     let mut table = Table::new(true);
     table.columns.push(Column {
@@ -988,43 +932,27 @@ fn commands_panel() -> Renderable {
     })
 }
 
-// ------------------------------------------------------------------------ invocation
-
-/// The `check` callback's arguments, converted and ready to run.
 #[expect(
     clippy::struct_excessive_bools,
     reason = "the check command's parameter list: --write-baseline, --quiet and --statistics are independent flags"
 )]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckCall {
-    /// The program name, for messages.
     pub prog: String,
-    /// The `paths` argument, if any were given.
     pub paths: Option<Vec<String>>,
-    /// Config flags by settings field name, in parameter order; only those given.
     pub overrides: Vec<(&'static str, Value)>,
-    /// `--baseline`.
     pub baseline: Option<String>,
-    /// `--baseline-layout`.
     pub baseline_layout: Option<BaselineLayout>,
-    /// `--write-baseline`.
     pub refresh: bool,
-    /// `--quiet`.
     pub quiet: bool,
-    /// `--statistics`.
     pub statistics: bool,
-    /// `--group-by`, as given.
     pub group_by: Option<Vec<String>>,
-    /// `--output-format`.
     pub output_format: Option<OutputFormat>,
 }
 
-/// Where parsing leaves a run: finished, or ready to call `check`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Flow {
-    /// The run is over: help, a usage error or a completion command.
     Exit(Output),
-    /// The `check` callback runs with these arguments.
     Check(CheckCall),
 }
 
@@ -1045,7 +973,6 @@ fn echo(env: &Environment, text: &str, stderr: bool) -> String {
     }
 }
 
-/// click's `iter_params_for_processing`: eager first, then by first appearance.
 fn processing_order(
     declared: &[&'static str],
     invoked: &[&'static str],
@@ -1067,7 +994,6 @@ fn prog_name(args: &[String]) -> String {
     argv0.rsplit('/').next().unwrap_or(argv0).to_owned()
 }
 
-/// Parses and dispatches, as Typer's `_main` does, up to the `check` callback.
 pub fn invoke(args: &[String], env: &Environment, fields: &Fields) -> Flow {
     let ctx = Ctx {
         command: Command::Group,
@@ -1075,7 +1001,6 @@ pub fn invoke(args: &[String], env: &Environment, fields: &Fields) -> Flow {
     };
     let command_args = args.get(1..).unwrap_or_default();
     if command_args.is_empty() {
-        // NoArgsIsHelpError: the help prints while the error is built, then exit 2.
         return no_args_flow(&ctx, env, fields);
     }
     match group(&ctx, command_args, env, fields) {
@@ -1102,7 +1027,6 @@ fn group(
         let mut remaining = rest.clone();
         let mut error = match split_opt(name).0 {
             "" => None,
-            // `self.parse_args(ctx, args)`: options again, callbacks included.
             _ => match Parser::new(ctx).parse_in_place(&mut remaining) {
                 Ok(reparsed) => match group_options(ctx, &reparsed, env, fields) {
                     Some(flow) => return Ok(flow),
@@ -1214,7 +1138,6 @@ fn check(
             call.paths = (!positional.is_empty()).then(|| positional.clone());
             continue;
         }
-        // Every other declared name is a check option.
         let Some(opt) = CHECK_OPTIONS.iter().find(|opt| opt.dest == name) else {
             continue;
         };
@@ -1222,13 +1145,11 @@ fn check(
             convert_option(&mut call, opt, parsed, ctx)?;
         }
     }
-    // Overrides go in parameter order, whatever order they were processed in.
     call.overrides
         .sort_by_key(|(name, _)| CHECK_OPTIONS.iter().position(|opt| opt.dest == *name));
     Ok(Flow::Check(call))
 }
 
-/// Converts one given option and stores it on `call`, as its click type would.
 fn convert_option(
     call: &mut CheckCall,
     opt: &Opt,
@@ -1278,7 +1199,6 @@ fn convert_option(
     Ok(())
 }
 
-/// Stores a valid choice: `--preset` as an override, the rest on `call` itself.
 fn store_choice(call: &mut CheckCall, name: &'static str, value: String) {
     match name {
         "preset" => call.overrides.push((name, Value::from(value))),
@@ -1297,7 +1217,6 @@ fn store_choice(call: &mut CheckCall, name: &'static str, value: String) {
     }
 }
 
-/// `TyperPath.convert` with `readable=True`: only an existing, unreadable path fails.
 fn convert_path(value: &str, hint: &str, ctx: &Ctx) -> Result<(), UsageError> {
     if metadata(value).is_ok() && !env::readable(value) {
         let message = format!("Path {} is not readable.", python::repr(value));
@@ -1310,15 +1229,11 @@ fn convert_path(value: &str, hint: &str, ctx: &Ctx) -> Result<(), UsageError> {
     Ok(())
 }
 
-// ------------------------------------------------------------------------ the check command
-
-/// Everything the callback can end in short of rendering a report.
 enum Stop {
     Usage(UsageError),
     Output(Output),
 }
 
-/// `ConfigError` and the other `typer.BadParameter`s the callback raises.
 fn bad(call: &CheckCall, message: String) -> Stop {
     let ctx = Ctx {
         command: Command::Check,
@@ -1395,7 +1310,6 @@ fn axes(names: &[String]) -> Result<GroupAxes, String> {
     Ok(GroupAxes(chosen))
 }
 
-/// The settings `check` runs with: discovered from the cwd, then the flags on top.
 fn settings(call: &CheckCall, cwd: &Path) -> Result<LoadedSettings, String> {
     let loaded = load_settings(cwd).map_err(|error| error.0)?;
     if call.overrides.is_empty() {
@@ -1413,7 +1327,6 @@ fn settings(call: &CheckCall, cwd: &Path) -> Result<LoadedSettings, String> {
     Ok(LoadedSettings { settings, ..loaded })
 }
 
-/// The body of `check()` in main.py.
 #[must_use]
 pub fn execute(call: &CheckCall, env: &Environment) -> Output {
     match execute_inner(call, env) {
@@ -1422,7 +1335,6 @@ pub fn execute(call: &CheckCall, env: &Environment) -> Output {
     }
 }
 
-/// The checks `check()` makes before it loads any settings.
 fn precheck(call: &CheckCall) -> Result<(), Stop> {
     if call.refresh && call.baseline.is_none() {
         return Err(bad(
@@ -1480,7 +1392,6 @@ fn execute_inner(call: &CheckCall, env: &Environment) -> Result<Output, Stop> {
     finish_run(call, env, &finish, report, &targets)
 }
 
-/// Fails the run when any target does not exist, naming each.
 fn missing_targets(env: &Environment, targets: &[PathBuf]) -> Result<(), Stop> {
     let missing: Vec<&PathBuf> = targets
         .iter()
@@ -1506,24 +1417,17 @@ fn missing_targets(env: &Environment, targets: &[PathBuf]) -> Result<(), Stop> {
     }))
 }
 
-/// How a finished run is rendered.
 struct Finish {
-    /// How long the check took.
     elapsed: Duration,
-    /// What to print and how.
     options: RenderOptions,
 }
 
 impl Finish {
-    /// Renders `outcome` and echoes it.
     fn emit(&self, env: &Environment, outcome: &RunOutcome) -> Output {
         emit(env, &render::render(outcome, self.elapsed, &self.options))
     }
 }
 
-/// The rest of `check()` once the paths are checked: print the report, or with
-/// `--baseline` apply the baseline, writing it when it is absent or
-/// `--write-baseline` asks.
 fn finish_run(
     call: &CheckCall,
     env: &Environment,
@@ -1565,7 +1469,6 @@ fn existing_baseline(
         return Ok(Baseline::new());
     }
     match baseline::read(path, layout) {
-        // --write-baseline is the remedy the error names, so it has to survive it.
         Err(Failure::Baseline(error)) if error.unsupported_version && refresh && error.outdated => {
             Ok(Baseline::new())
         }

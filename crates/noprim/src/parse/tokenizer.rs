@@ -1,11 +1,3 @@
-//! A port of `CPython` 3.13's tokenizer (`Parser/lexer/lexer.c`).
-//!
-//! It reads string input and produces no extra tokens. It exists for its errors: which
-//! token fails, with which message, where, and what state (paren stack, f-string
-//! nesting) the tokenizer is in when it does. Token positions follow `CPython`'s
-//! conventions: `lineno` is 1-based, `col_offset` is a byte offset from the start of
-//! the physical line, and -1 when `CPython` records none.
-
 use core::cmp::Ordering;
 use core::mem;
 
@@ -20,86 +12,49 @@ const MAXLEVEL: usize = 200;
 const MAXFSTRINGLEVEL: usize = 150;
 const MAX_EXPR_NESTING: i32 = 3;
 
-/// A token's type.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
-    /// A name or keyword.
     Name,
-    /// A number.
     Number,
-    /// A string literal.
     String,
-    /// The start of an f-string.
     FStringStart,
-    /// Literal text inside an f-string.
     FStringMiddle,
-    /// The end of an f-string.
     FStringEnd,
-    /// A logical line's end.
     Newline,
-    /// An indent.
     Indent,
-    /// A dedent.
     Dedent,
-    /// An operator.
     Operator,
-    /// The end of input.
     EndMarker,
-    /// The token the tokenizer failed on.
     Error,
 }
 
-/// `tok->done` once the tokenizer has stopped.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Done {
-    /// `E_OK`: still running.
     Running,
-    /// `E_EOF`: input ran out.
     Eof,
-    /// `E_ERROR`: a `SyntaxError` was raised.
     Error,
-    /// `E_TABSPACE`: inconsistent tabs and spaces.
     TabSpace,
-    /// `E_DEDENT`: a dedent to no enclosing level.
     Dedent,
-    /// `E_TOODEEP`: too many indentation levels.
     TooDeep,
-    /// `E_LINECONT`: a character after a line continuation.
     LineCont,
-    /// `E_EOFS`: input ended inside a triple-quoted string.
     Eofs,
-    /// `E_EOLS`: a line ended inside a single-quoted string.
     Eols,
 }
 
-/// One token and the tokenizer state `CPython` consults when it is the culprit.
 #[derive(Clone, Copy, Debug)]
 pub struct Token {
-    /// The token's type.
     pub kind: Kind,
-    /// Start of the byte range in the tokenizer's buffer, when `CPython` records one.
     pub start: usize,
-    /// End of the byte range in the tokenizer's buffer.
     pub end: usize,
-    /// The line the token starts on.
     pub lineno: u32,
-    /// Byte column of the start, or -1.
     pub col_offset: i64,
-    /// The line the token ends on.
     pub end_lineno: u32,
-    /// Byte column of the end, or -1.
     pub end_col_offset: i64,
-    /// `tok->cur - tok->line_start` when the token was produced, which `CPython` uses as
-    /// the column of errors raised on tokens that carry no position.
     pub cur_col: i64,
-    /// Whether `tok->cur == tok->buf` when the token was produced.
     pub cur_at_buf: bool,
-    /// Bracket nesting depth once the token was produced (`token->level`).
     pub level: usize,
 }
 
-/// What a lookup past the end of an empty token list finds; tokenizing always produces
-/// at least the final token, so it is never returned in practice.
 static NO_TOKEN: Token = Token {
     kind: Kind::EndMarker,
     start: 0,
@@ -114,60 +69,39 @@ static NO_TOKEN: Token = Token {
 };
 
 impl Token {
-    /// The token's bytes in `buf`.
     #[must_use]
     pub fn text<'buf>(&self, buf: &'buf [u8]) -> &'buf [u8] {
         buf.get(self.start..self.end).unwrap_or_default()
     }
 }
 
-/// A `SyntaxError` the tokenizer raised itself (`_PyTokenizer_syntaxerror`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Raised {
-    /// The line it was raised on.
     pub lineno: u32,
-    /// The character offset `CPython` reports.
     pub offset: i64,
-    /// The message.
     pub msg: String,
 }
 
-/// How tokenizing stopped, when it stopped on an error token.
 #[derive(Clone, Debug)]
 pub struct Failure {
-    /// Index of the error token in `TokenStream::tokens`.
     pub index: usize,
-    /// Why the tokenizer stopped.
     pub done: Done,
-    /// The `SyntaxError` it raised, if it raised one.
     pub raised: Option<Raised>,
-    /// Innermost unclosed bracket: (char, lineno, byte column).
     pub open_paren: Option<(u8, u32, i64)>,
-    /// How many f-strings were open.
     pub fstring_depth: usize,
-    /// `tok->lineno` at failure.
     pub lineno: u32,
-    /// `tok->cur - tok->buf` at failure.
     pub cur_from_buf: i64,
 }
 
-/// Everything tokenizing a source produced.
 #[derive(Debug)]
 pub struct TokenStream {
-    /// `SyntaxWarnings` raised while lexing, with the index of the token being lexed.
     pub warnings: Vec<(usize, SyntaxWarning)>,
-    /// The source with newlines translated.
     pub buf: Vec<u8>,
-    /// Length of `buf` without the newline the tokenizer appends to unterminated input:
-    /// error lines are re-read from the file, which does not have it.
     pub source_len: usize,
-    /// The tokens, ending with `ENDMARKER` or an error token.
     pub tokens: Vec<Token>,
-    /// How tokenizing failed, if it did.
     pub failure: Option<Failure>,
 }
 
-/// Whether the escape `\` + `next` may be an invalid escape sequence.
 const fn escape_may_warn(next: u8, bytes: bool) -> bool {
     match next {
         b'\n'
@@ -189,7 +123,6 @@ const fn escape_may_warn(next: u8, bytes: bool) -> bool {
 }
 
 impl TokenStream {
-    /// The token at `index`, or the last one when `index` is past the end.
     #[must_use]
     pub fn token(&self, index: usize) -> &Token {
         self.tokens
@@ -198,8 +131,6 @@ impl TokenStream {
             .unwrap_or(&NO_TOKEN)
     }
 
-    /// Whether parsing could raise any `SyntaxWarning`: the tokenizer raised one, or a
-    /// literal holds an escape that may be invalid. Over-approximates the latter.
     #[must_use]
     pub fn may_warn(&self) -> bool {
         if !self.warnings.is_empty() {
@@ -232,8 +163,6 @@ impl TokenStream {
         })
     }
 
-    /// Whether a decimal integer literal exceeds `CPython`'s 4300-digit conversion limit,
-    /// which only the parser's number handling rejects.
     #[must_use]
     pub fn has_oversized_int(&self) -> bool {
         self.tokens.iter().any(|token| {
@@ -251,7 +180,6 @@ enum ModeKind {
     FString,
 }
 
-/// `tokenizer_mode`: one level of f-string nesting, or the regular mode outside them.
 #[derive(Clone, Copy)]
 struct Mode {
     kind: ModeKind,
@@ -287,7 +215,6 @@ impl Mode {
     }
 }
 
-/// A string literal being lexed: where it starts and how it is quoted.
 #[derive(Clone, Copy)]
 struct Literal {
     start: usize,
@@ -295,16 +222,12 @@ struct Literal {
     quote_size: usize,
 }
 
-/// What lexing from the start of a token found.
 enum Lexed {
     Token(Kind),
-    /// A blank line or a newline inside brackets: start over on the next line.
     NextLine,
-    /// A line continuation: carry on lexing the same logical line.
     Again,
 }
 
-/// Where `float_rest` picks up, in place of the `goto`s in `CPython`.
 #[derive(Clone, Copy)]
 enum Stage {
     AfterInteger,
@@ -328,11 +251,8 @@ struct Lexer {
     starting_col_offset: i64,
     atbol: bool,
     pendin: i32,
-    /// `indstack` and `altindstack` as (col, altcol) pairs; the base level is never
-    /// popped.
     indents: Vec<(i32, i32)>,
     parens: Vec<(u8, u32, i64)>,
-    /// The innermost mode, and below it the modes it is nested in.
     mode: Mode,
     enclosing: Vec<Mode>,
     raised: Option<Raised>,
@@ -341,8 +261,6 @@ struct Lexer {
     warnings: Vec<(usize, SyntaxWarning)>,
 }
 
-/// `_PyTokenizer_translate_newlines` with `exec_input`: CRLF and CR become LF, and a
-/// final newline is added when missing.
 #[must_use]
 pub fn translate_newlines(source: &str) -> Vec<u8> {
     let bytes = source.as_bytes();
@@ -378,24 +296,20 @@ fn in_table(table: &[(u32, u32)], code: u32) -> bool {
         .is_ok()
 }
 
-/// `str.isprintable` for one code point.
 #[must_use]
 pub fn is_printable(code: u32) -> bool {
     in_table(PRINTABLE, code)
 }
 
-/// The low byte of a character, as C's `(unsigned char)` cast keeps it.
 const fn low_byte(byte: i32) -> u8 {
     let [low, ..] = byte.to_le_bytes();
     low
 }
 
-/// A character reinterpreted as unsigned, as C's `(unsigned int)` cast does.
 const fn as_unsigned(byte: i32) -> u32 {
     u32::from_le_bytes(byte.to_le_bytes())
 }
 
-/// A byte count as a column: buffers never exceed `isize::MAX` bytes, so it always fits.
 fn to_i64(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }
@@ -431,12 +345,10 @@ fn is_quote(byte: i32) -> bool {
     byte == i32::from(b'"') || byte == i32::from(b'\'')
 }
 
-/// The character a byte stands for in an error message.
 fn display_byte(byte: i32) -> char {
     char::from(low_byte(byte))
 }
 
-/// Number of characters in `bytes` decoded with "replace", as `CPython` counts columns.
 #[must_use]
 pub fn char_count(bytes: &[u8]) -> i64 {
     to_i64(String::from_utf8_lossy(bytes).chars().count())
@@ -481,8 +393,6 @@ fn three_chars(first: i32, second: i32, third: i32) -> bool {
         )
 }
 
-/// The number literal kind a `0x`, `0o` or `0b` prefix letter starts, and its digits.
-/// Whether a character is a digit of some kind.
 type DigitTest = fn(i32) -> bool;
 
 fn radix(byte: i32) -> Option<(&'static str, DigitTest)> {
@@ -499,7 +409,6 @@ const PREFIX_R: u8 = 2;
 const PREFIX_U: u8 = 4;
 const PREFIX_F: u8 = 8;
 
-/// The string prefix letter `byte` is, as a bit.
 const fn prefix_bit(byte: i32) -> u8 {
     match low_byte(byte) {
         b'b' | b'B' => PREFIX_B,
@@ -510,7 +419,6 @@ const fn prefix_bit(byte: i32) -> u8 {
     }
 }
 
-/// The prefix letters that rule out another one: no `bu`, `ur`, `bf`, `ff` and so on.
 const fn prefix_conflicts(bit: u8) -> u8 {
     match bit {
         PREFIX_B => PREFIX_B | PREFIX_U | PREFIX_F,
@@ -646,7 +554,6 @@ impl Lexer {
         self.error_known(None, msg.into())
     }
 
-    /// `_PyTokenizer_parser_warn`: true when the filters turn it into an error.
     fn warn(&mut self, msg: String) -> bool {
         let lineno = self.lineno;
         match self.policy.action(&msg, lineno) {
@@ -689,7 +596,6 @@ impl Lexer {
         matched
     }
 
-    /// Whether a keyword that may follow a number without a space starts at `byte`.
     fn keyword_follows(&mut self, byte: i32) -> bool {
         match u8::try_from(byte) {
             Ok(b'a') => self.lookahead(b"nd"),
@@ -758,7 +664,6 @@ impl Lexer {
         byte
     }
 
-    /// The digit after a `_` in a number, which must be there.
     fn digit_after_underscore(&mut self) -> Result<i32, ()> {
         let byte = self.nextc();
         if !is_digit(byte) {
@@ -818,7 +723,6 @@ impl Lexer {
         self.error(format!("invalid {kind} literal"))
     }
 
-    /// Hex, octal and binary literals after the `0x`/`0o`/`0b` prefix letter.
     fn radix_literal(&mut self, kind: &str, valid: DigitTest) -> Result<(), ()> {
         let mut byte = self.nextc();
         loop {
@@ -844,8 +748,6 @@ impl Lexer {
         Ok(())
     }
 
-    /// Everything after the integer part of a decimal number; `stage` says where the
-    /// `goto` in `CPython` would have landed.
     fn float_rest(&mut self, byte: i32, stage: Stage) -> Step {
         match stage {
             Stage::AfterInteger if byte == i32::from(b'.') => {
@@ -873,7 +775,6 @@ impl Lexer {
         self.suffix(byte)
     }
 
-    /// The exponent, from its `e` on.
     fn exponent(&mut self, marker: i32) -> Step {
         let mut byte = self.nextc();
         let signed = byte == i32::from(b'+') || byte == i32::from(b'-');
@@ -894,7 +795,6 @@ impl Lexer {
         self.suffix(end)
     }
 
-    /// After the mantissa and exponent: a `j` or the end of the number.
     fn suffix(&mut self, byte: i32) -> Step {
         if byte == i32::from(b'j') || byte == i32::from(b'J') {
             return self.imaginary();
@@ -924,7 +824,6 @@ impl Lexer {
         self.zero_number(start, byte)
     }
 
-    /// A decimal number starting with `0`, whose next character is `byte`.
     fn zero_number(&mut self, start: usize, after_zero: i32) -> Step {
         let mut byte = after_zero;
         loop {
@@ -1007,7 +906,6 @@ impl Lexer {
         Ok(Kind::FStringStart)
     }
 
-    /// After a backslash in a string: whether it escaped the quote.
     fn string_escape(&mut self, quote: i32) -> bool {
         let next = self.nextc();
         if next == i32::from(b'\r') {
@@ -1113,8 +1011,6 @@ impl Lexer {
         }
     }
 
-    /// Measures a new line's indentation and queues its INDENT or DEDENT tokens;
-    /// returns whether the line is blank.
     fn line_indentation(&mut self) -> Result<bool, ()> {
         self.atbol = false;
         let mut col: i32 = 0;
@@ -1213,7 +1109,6 @@ impl Lexer {
         Some(Kind::Indent)
     }
 
-    /// The next token on the logical line, or `None` to start over on the next line.
     fn logical_line_token(&mut self, blankline: bool, span: &mut Span) -> Result<Option<Kind>, ()> {
         loop {
             let (start, byte) = self.skip_blanks();
@@ -1225,8 +1120,6 @@ impl Lexer {
         }
     }
 
-    /// Skips spaces, tabs and form feeds; returns where the token starts and its first
-    /// character.
     fn skip_blanks(&mut self) -> (usize, i32) {
         self.start = None;
         let mut byte = self.nextc();
@@ -1372,7 +1265,6 @@ impl Lexer {
         Ok(Kind::Operator)
     }
 
-    /// A `:` that starts an f-string replacement field's format spec.
     fn format_spec_colon(&mut self, byte: i32) -> bool {
         if byte != i32::from(b':') || !self.inside_fstring() || !self.mode.inside_expr() {
             return false;
@@ -1385,7 +1277,6 @@ impl Lexer {
         true
     }
 
-    /// Consumes the rest of a two- or three-character operator starting with `byte`.
     fn two_char_operator(&mut self, byte: i32) -> bool {
         let second = self.nextc();
         if !two_chars(byte, second) {
@@ -1469,7 +1360,6 @@ impl Lexer {
         Ok(())
     }
 
-    /// Enters a replacement field's expression: one more level, back to regular mode.
     fn open_expression(&mut self) -> Result<(), ()> {
         let depth = self.mode.curly_bracket_expr_start_depth.strict_add(1);
         self.mode.curly_bracket_expr_start_depth = depth;
@@ -1508,7 +1398,6 @@ impl Lexer {
         self.fstring_middle(start, span)
     }
 
-    /// Consumes the f-string's closing quote if it comes next.
     fn at_closing_quote(&mut self) -> bool {
         let mode = self.mode;
         for _ in 0..mode.quote_size {
@@ -1557,7 +1446,6 @@ impl Lexer {
         Ok(Kind::FStringMiddle)
     }
 
-    /// The f-string's line or input ended inside it.
     fn fstring_line_end(&mut self, start: usize, byte: i32, span: &mut Span) -> Step {
         let current = self.mode;
         let in_format_spec = current.in_format_spec && current.inside_expr();
@@ -1620,7 +1508,6 @@ impl Lexer {
         Kind::FStringMiddle
     }
 
-    /// After a backslash in an f-string: whether it starts a `\N{...}` escape.
     fn fstring_escape(&mut self, raw: bool) -> Result<bool, ()> {
         let mut peek = self.nextc();
         if peek == i32::from(b'\r') {
@@ -1642,7 +1529,6 @@ impl Lexer {
         Ok(false)
     }
 
-    /// `\{` or `\}` in a non-raw f-string is an invalid escape sequence.
     fn escaped_brace(&mut self, raw: bool, brace: i32) -> Result<(), ()> {
         if raw {
             return Ok(());
@@ -1654,7 +1540,6 @@ impl Lexer {
         Ok(())
     }
 
-    /// Lexes the next token and records it with the state `CPython` reports errors from.
     fn next_token(&mut self, index: usize) -> Token {
         self.token_index = index;
         let (step, span, first_lineno) = self.next_step();
@@ -1710,7 +1595,6 @@ impl Lexer {
     }
 }
 
-/// Tokenize `source` the way `CPython`'s parser would see it, stopping at the first error.
 #[must_use]
 pub fn tokenize(source: &str, policy: Policy) -> TokenStream {
     let buf = translate_newlines(source);
