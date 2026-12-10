@@ -1,0 +1,37 @@
+{
+  "pipeline": { "jobTotal": 4 },
+  "targets": {
+    "jobs": [
+      ["noprim-rs:parity-corpus"],
+      ["noprim-rs:parity"],
+      ["noprim-rs:test", "noprim-rs:lint", "noprim-rs:format-check"],
+      [
+        "noprim-cli:format-check",
+        "noprim-cli:lint",
+        "noprim-cli:test",
+        "noprim-cli:typecheck",
+        "noprim-core:format-check",
+        "noprim-core:lint",
+        "noprim-core:test",
+        "noprim-core:typecheck",
+        "noprim-io:format-check",
+        "noprim-io:lint",
+        "noprim-io:test",
+        "noprim-io:typecheck",
+        "noprim-types:format-check",
+        "noprim-types:lint",
+        "noprim-types:test",
+        "noprim-types:typecheck",
+        "root:actionlint",
+        "root:ci-plan",
+        "root:docs-check",
+        "root:format-check",
+        "root:lint",
+        "root:modularity",
+        "root:noprim",
+        "root:smoke",
+        "root:test"
+      ]
+    ]
+  }
+}

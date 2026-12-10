@@ -51,6 +51,16 @@ tasks:
     inputs:
       - '@group(workflows)'
 
+  # CI runs only the targets .github/ci-plan.json lists, so a task missing from it
+  # would never run there. Every moon.yml is an input because any of them can add one.
+  ci-plan:
+    script: 'uv run python ci-support/check_ci_plan.py'
+    inputs:
+      - '.github/ci-plan.json'
+      - '.github/workflows/ci.yml'
+      - 'ci-support/**/*'
+      - '**/moon.yml'
+
   # The dev venv has every dependency installed, so only a clean venv catches a
   # dependency the root manifest forgot to declare.
   smoke:
@@ -105,26 +115,29 @@ tasks:
       - '@group(sources)'
       - '@group(manifests)'
 
-  # docs-support sits outside packages/*, so the per-package tasks never reach it.
+  # docs-support and ci-support sit outside packages/*, so the per-package tasks never
+  # reach them.
   lint:
-    script: 'uv run ruff check docs-support'
+    script: 'uv run ruff check docs-support ci-support'
     inputs:
       - '@group(templates)'
+      - 'ci-support/**/*'
       - 'ruff.toml'
 
   lint-fix:
-    script: 'uv run ruff check --fix docs-support'
+    script: 'uv run ruff check --fix docs-support ci-support'
     options:
       runInCI: false
 
   format-check:
-    script: 'uv run ruff format --check docs-support'
+    script: 'uv run ruff format --check docs-support ci-support'
     inputs:
       - '@group(templates)'
+      - 'ci-support/**/*'
       - 'ruff.toml'
 
   format:
-    script: 'uv run ruff format docs-support'
+    script: 'uv run ruff format docs-support ci-support'
     options:
       runInCI: false
 
