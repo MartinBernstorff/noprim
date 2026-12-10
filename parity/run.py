@@ -772,6 +772,14 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="print the reference's normalised output for the selected scenarios",
     )
+    parser.add_argument(
+        "--expect-fail",
+        dest="expected_failures",
+        action="append",
+        default=[],
+        help="a scenario known to differ (e.g. where the reference crashes); the run"
+        " fails if it differs from this list in either direction. Repeatable.",
+    )
     parser.add_argument("-v", "--verbose", action="store_true")
     return parser
 
@@ -856,7 +864,18 @@ def main() -> int:
                 print(f"  {name}")
         if args.keep:
             print(f"temp dirs kept under {workspace}")
-        return 1 if failed else 0
+        expected = set(args.expected_failures)
+        unexpected = sorted(set(failed) - expected)
+        # Only the scenarios this run selected can have been expected to fail in it.
+        ran = {outcome.scenario.name for outcome in outcomes}
+        fixed = sorted((expected & ran) - set(failed))
+        if fixed:
+            print("expected to fail, but passed (drop the --expect-fail):")
+            for name in fixed:
+                print(f"  {name}")
+        if expected & set(failed):
+            print(f"{len(expected & set(failed))} expected failure(s)")
+        return 1 if unexpected or fixed else 0
     finally:
         if not args.keep:
             shutil.rmtree(workspace, ignore_errors=True)

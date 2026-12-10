@@ -566,7 +566,7 @@ fn a_file_vanishing_before_it_is_read_fails_with_python_s_os_error() {
     let tmp = TempDir::new();
     let gone = tmp.path().join("gone.py");
 
-    let error = check_paths(&[gone.clone()], &LoadedSettings::empty()).unwrap_err();
+    let error = check_paths(std::slice::from_ref(&gone), &LoadedSettings::empty()).unwrap_err();
 
     assert_eq!(
         error,

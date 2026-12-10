@@ -268,6 +268,11 @@ Always run tasks through moon, never the tool directly: `moon run :test`, not `p
 | `moon run :noprim` | noprim against this repo's own source |
 | `moon run root:docs` | renders `docs-templates/` over `README.md` and `AGENTS.md` |
 | `moon run root:docs-check` | the same render, writing nothing, failing on any difference |
+| `moon run noprim-rs:test` | cargo test, for the Rust port |
+| `moon run noprim-rs:lint` | cargo clippy with warnings denied |
+| `moon run noprim-rs:format-check` | cargo fmt --check |
+| `moon run noprim-rs:parity` | both CLIs over every scenario in `parity/`, diffed |
+| `moon run noprim-rs:parity-corpus` | both CLIs over every installed package, diffed |
 
 ## Docs
 
@@ -296,14 +301,32 @@ renders a "no output" marker into the document, so guards belong in
 table, the config examples and this task table honest — none of which can be generated
 without losing the editorial half.
 
-Fixtures under `docs-support/fixtures/` are deliberately full of violations and are the
-one thing `:noprim` excludes. `scripts/example.sh` runs one, asserts the exit code the
+Fixtures under `docs-support/fixtures/` are deliberately full of violations, and with the
+Rust port's oracle corpora and `parity/` are the things `:noprim` excludes. `scripts/example.sh` runs one, asserts the exit code the
 example claims, and pins the elapsed time — the only part of a run that is not a claim
 about behaviour.
 
 documator is not a dev dependency: it requires Python 3.14 and this package supports
 3.13. It runs through `uvx`, pinned to a revision by the `DOCUMATOR` env in `moon.yml`
 — one line, so both tasks move together when it is bumped.
+
+## Rust port
+
+`crates/noprim/` is a Rust port of the CLI, held to the Python implementation byte for
+byte: exit code, stdout, stderr and every file written. The Python is the reference, so
+a behaviour change lands in Python first and the port follows.
+
+Each Rust module names the Python module it mirrors. Where Python output comes from a
+library — `ast.unparse`, CPython's parser and its `SyntaxWarning`s, pydantic's
+validation errors, `pathspec`, Typer's rich panels — the port reimplements it, and
+fixtures generated from the Python side pin it. The generators sit beside the fixtures;
+rerun one after a dependency bump.
+
+`parity/run.py` is the acceptance test: it runs both CLIs in twin temp trees and diffs
+everything. The Python CLI processes files in hash-random order, so the harness sorts
+per-file output on both sides before comparing; nothing else is normalised but the
+elapsed time and the temp path. `--expect-fail` lists the scenarios where the Python
+crashes with a traceback, and the run fails if one of them starts passing.
 
 ## Tooling
 

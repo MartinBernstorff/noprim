@@ -974,7 +974,7 @@ fn a_file_that_would_not_parse_is_not_prunable() {
     write(&broken, "");
 
     let prunable = prunable_files(
-        &report(&[broken.clone()], &[&broken]),
+        &report(std::slice::from_ref(&broken), &[&broken]),
         std::slice::from_ref(&tmp.0),
         &Baseline::new(),
         &path,

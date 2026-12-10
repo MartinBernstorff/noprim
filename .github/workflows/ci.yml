@@ -10,12 +10,15 @@ jobs:
   ci:
     name: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # A cold build compiles ruff's parser crates for the Rust port.
+    timeout-minutes: 25
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # The runner's rustup installs the channel rust-toolchain.toml pins on first use.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
         with:
           auto-install: true

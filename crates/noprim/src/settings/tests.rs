@@ -388,7 +388,7 @@ fn fields_follow_declaration_order() {
             false
         )
     );
-    assert_eq!(fields[9].2, true);
+    assert!(fields[9].2);
     assert_eq!(
         fields[11],
         (

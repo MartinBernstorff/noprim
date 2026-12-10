@@ -302,6 +302,8 @@ mod tests {
     use super::*;
 
     #[test]
+    // The excess digits are the point: repr must round them the way Python does.
+    #[allow(clippy::excessive_precision)]
     fn floats_repr_like_python() {
         for (value, expected) in [
             (1e16, "1e+16"),

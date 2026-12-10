@@ -1,0 +1,82 @@
+$schema: 'https://moonrepo.dev/schemas/project.json'
+
+id: 'noprim-rs'
+language: 'rust'
+stack: 'backend'
+layer: 'application'
+
+fileGroups:
+  sources:
+    - 'src/**/*'
+    - 'tests/**/*'
+    - 'fixtures/**/*'
+  manifests:
+    - 'Cargo.toml'
+    - '/Cargo.toml'
+    - '/Cargo.lock'
+    - '/rust-toolchain.toml'
+  # The Python implementation is the reference the port is held to, so a change on
+  # either side has to re-run the comparison.
+  reference:
+    - '/packages/*/src/**/*.py'
+    - '/pyproject.toml'
+    - '/uv.lock'
+  parity:
+    - '/parity/**/*'
+
+# Every task builds the release profile, so CI compiles the ruff parser crates once
+# rather than once per profile.
+tasks:
+  format-check:
+    script: 'cargo fmt --check'
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+
+  format:
+    script: 'cargo fmt'
+    options:
+      runInCI: false
+
+  lint:
+    script: 'cargo clippy --release --all-targets --locked -- -D warnings'
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+
+  test:
+    script: 'cargo test --release --locked'
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+
+  # The acceptance test for the port: both CLIs over every scenario in parity/,
+  # comparing exit codes, stdout, stderr and every file written. The two scenarios
+  # listed are the ones where the Python CLI crashes with a traceback.
+  parity:
+    script: |
+      set -euo pipefail
+      cargo build --release --locked
+      cd "$workspaceRoot"
+      uv run python parity/run.py --candidate target/release/noprim \
+        --expect-fail config/discovery/noprim-not-a-table \
+        --expect-fail config/malformed/toml-not-utf8
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+      - '@group(reference)'
+      - '@group(parity)'
+
+  # The same comparison over every installed third-party package: real code, at a
+  # scale the hand-written scenarios cannot reach.
+  parity-corpus:
+    script: |
+      set -euo pipefail
+      cargo build --release --locked
+      cd "$workspaceRoot"
+      uv run python parity/run.py --candidate target/release/noprim --corpus
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+      - '@group(reference)'
+      - '@group(parity)'
