@@ -1,8 +1,11 @@
 [package]
 name = "noprim"
 version = "0.0.0"
-edition = "2021"
-publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
 
 [[bin]]
 name = "noprim"
@@ -21,4 +24,8 @@ indexmap = "2"
 clap = { version = "4", features = ["derive", "wrap_help"] }
 ruff_unicode_names2 = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
 libc = "0.2"
+rustix = { version = "1", features = ["fs", "termios"] }
 unicode-width = "0.2"
+
+[lints]
+workspace = true

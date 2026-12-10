@@ -1,8 +1,9 @@
 //! Port of `noprim_core.rules.primitive_parameter`.
 use crate::annotations::names_in_text;
 use crate::model::{CheckConfig, Owner, Preset, Site, Surface, Violation};
-use crate::rules::rule::{generic_message, Rule};
+use crate::rules::rule::{Rule, generic_message};
 
+/// NOPRIM001: a parameter annotated with a denied primitive type.
 pub const PRIMITIVE_PARAMETER: Rule = Rule {
     code: "NOPRIM001",
     name: "primitive-parameter",

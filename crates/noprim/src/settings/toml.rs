@@ -1,16 +1,28 @@
-//! A line-for-line port of CPython 3.13's `tomllib._parser`, so a malformed config
-//! fails with the same `TOMLDecodeError` text ("Invalid value (at line 2, column 9)")
-//! and a well-formed one yields the same Python values, in the same order.
-use super::pyrepr::{str_repr, Offset, PyValue};
-use std::collections::{HashMap, HashSet};
+//! A line-for-line port of `CPython` 3.13's `tomllib._parser`.
+//!
+//! A malformed config fails with the same `TOMLDecodeError` text ("Invalid value (at
+//! line 2, column 9)") and a well-formed one yields the same Python values, in the same
+//! order.
+use super::pyrepr::{Offset, PyValue, str_repr};
+use core::fmt::Write as _;
+use core::mem::take;
+use std::collections::{BTreeMap, BTreeSet};
 
 type Key = Vec<String>;
 type Parsed<T> = Result<(usize, T), String>;
+/// A dict's items, in insertion order.
+type Table = Vec<(String, PyValue)>;
+/// Which characters a scan accepts.
+type CharClass = fn(char) -> bool;
 
-/// `tomllib.loads(text)`; Err is `str(TOMLDecodeError)`.
+/// `tomllib.loads(text)`.
+///
+/// # Errors
+///
+/// `str(TOMLDecodeError)` for a malformed document.
 pub fn loads(text: &str) -> Result<PyValue, String> {
     let src: Vec<char> = text.replace("\r\n", "\n").chars().collect();
-    Parser { src: &src }.document()
+    Parser { src }.document()
 }
 
 const FROZEN: u8 = 1;
@@ -20,43 +32,49 @@ const EXPLICIT_NEST: u8 = 2;
 struct FlagNode {
     flags: u8,
     recursive: u8,
-    nested: HashMap<String, FlagNode>,
+    nested: BTreeMap<String, Self>,
 }
 
 #[derive(Default)]
 struct Flags {
-    root: HashMap<String, FlagNode>,
-    pending: HashSet<(Key, u8)>,
+    root: BTreeMap<String, FlagNode>,
+    pending: BTreeSet<(Key, u8)>,
 }
 
 impl Flags {
     fn add_pending(&mut self, key: Key, flag: u8) {
-        self.pending.insert((key, flag));
+        let _added: bool = self.pending.insert((key, flag));
     }
 
     fn finalize_pending(&mut self) {
-        for (key, flag) in std::mem::take(&mut self.pending) {
+        for (key, flag) in take(&mut self.pending) {
             self.set(&key, flag, false);
         }
     }
 
     fn unset_all(&mut self, key: &[String]) {
+        let Some((last, parents)) = key.split_last() else {
+            return;
+        };
         let mut cont = &mut self.root;
-        for k in &key[..key.len() - 1] {
-            match cont.get_mut(k) {
+        for part in parents {
+            match cont.get_mut(part) {
                 Some(node) => cont = &mut node.nested,
                 None => return,
             }
         }
-        cont.remove(&key[key.len() - 1]);
+        let _removed: Option<FlagNode> = cont.remove(last);
     }
 
     fn set(&mut self, key: &[String], flag: u8, recursive: bool) {
+        let Some((last, parents)) = key.split_last() else {
+            return;
+        };
         let mut cont = &mut self.root;
-        for k in &key[..key.len() - 1] {
-            cont = &mut cont.entry(k.clone()).or_default().nested;
+        for part in parents {
+            cont = &mut cont.entry(part.clone()).or_default().nested;
         }
-        let node = cont.entry(key[key.len() - 1].clone()).or_default();
+        let node = cont.entry(last.clone()).or_default();
         if recursive {
             node.recursive |= flag;
         } else {
@@ -65,12 +83,12 @@ impl Flags {
     }
 
     fn is(&self, key: &[String], flag: u8) -> bool {
-        if key.is_empty() {
+        let Some((last, parents)) = key.split_last() else {
             return false;
-        }
+        };
         let mut cont = &self.root;
-        for k in &key[..key.len() - 1] {
-            let Some(inner) = cont.get(k) else {
+        for part in parents {
+            let Some(inner) = cont.get(part) else {
                 return false;
             };
             if inner.recursive & flag != 0 {
@@ -78,47 +96,50 @@ impl Flags {
             }
             cont = &inner.nested;
         }
-        match cont.get(&key[key.len() - 1]) {
-            Some(node) => (node.flags | node.recursive) & flag != 0,
-            None => false,
-        }
+        cont.get(last)
+            .is_some_and(|node| (node.flags | node.recursive) & flag != 0)
     }
 }
 
-fn entries(value: &mut PyValue) -> Option<&mut Vec<(String, PyValue)>> {
-    match value {
-        PyValue::Dict(entries) => Some(entries),
-        _ => None,
+const fn entries(value: &mut PyValue) -> Option<&mut Table> {
+    if let PyValue::Dict(entries) = value {
+        Some(entries)
+    } else {
+        None
     }
 }
 
-fn lookup<'a>(entries: &'a mut [(String, PyValue)], key: &str) -> Option<&'a mut PyValue> {
-    entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+fn lookup<'table>(
+    entries: &'table mut [(String, PyValue)],
+    key: &str,
+) -> Option<&'table mut PyValue> {
+    entries
+        .iter_mut()
+        .find(|(name, _)| name == key)
+        .map(|(_, value)| value)
 }
 
 fn contains(entries: &[(String, PyValue)], key: &str) -> bool {
-    entries.iter().any(|(k, _)| k == key)
+    entries.iter().any(|(name, _)| name == key)
 }
 
-/// `NestedDict.get_or_create_nest`; Err is the KeyError.
-fn get_or_create_nest<'a>(
-    root: &'a mut PyValue,
+/// `NestedDict.get_or_create_nest`; Err is the `KeyError`.
+fn get_or_create_nest<'doc>(
+    root: &'doc mut PyValue,
     key: &[String],
     access_lists: bool,
-) -> Result<&'a mut Vec<(String, PyValue)>, ()> {
+) -> Result<&'doc mut Table, ()> {
     let mut cont: &mut PyValue = root;
-    for k in key {
+    for part in key {
         let dict = entries(cont).ok_or(())?;
-        if !contains(dict, k) {
-            dict.push((k.clone(), PyValue::Dict(Vec::new())));
+        if !contains(dict, part) {
+            dict.push((part.clone(), PyValue::Dict(Vec::new())));
         }
-        cont = lookup(dict, k).expect("just ensured");
-        if access_lists {
-            if let PyValue::List(items) = cont {
-                // An empty list here is an IndexError in Python; tomllib's flags keep
-                // it from arising.
-                cont = items.last_mut().ok_or(())?;
-            }
+        cont = lookup(dict, part).ok_or(())?;
+        if access_lists && let PyValue::List(items) = cont {
+            // An empty list here is an IndexError in Python; tomllib's flags keep
+            // it from arising.
+            cont = items.last_mut().ok_or(())?;
         }
         if !matches!(cont, PyValue::Dict(_)) {
             return Err(());
@@ -128,8 +149,8 @@ fn get_or_create_nest<'a>(
 }
 
 fn append_nest_to_list(root: &mut PyValue, key: &[String]) -> Result<(), ()> {
-    let cont = get_or_create_nest(root, &key[..key.len() - 1], true)?;
-    let last = &key[key.len() - 1];
+    let (last, parents) = key.split_last().ok_or(())?;
+    let cont = get_or_create_nest(root, parents, true)?;
     match lookup(cont, last) {
         Some(PyValue::List(items)) => {
             items.push(PyValue::Dict(Vec::new()));
@@ -144,51 +165,74 @@ fn append_nest_to_list(root: &mut PyValue, key: &[String]) -> Result<(), ()> {
 }
 
 fn key_repr(key: &[String]) -> String {
-    let items: Vec<String> = key.iter().map(|k| str_repr(k)).collect();
-    if items.len() == 1 {
-        format!("({},)", items[0])
+    let items: Vec<String> = key.iter().map(|part| str_repr(part)).collect();
+    if let [only] = items.as_slice() {
+        format!("({only},)")
     } else {
         format!("({})", items.join(", "))
     }
 }
 
-fn is_ascii_ctrl(c: char) -> bool {
-    (c as u32) < 32 || c as u32 == 127
+const fn illegal_basic(character: char) -> bool {
+    character.is_ascii_control() && character != '\t'
 }
 
-fn illegal_basic(c: char) -> bool {
-    is_ascii_ctrl(c) && c != '\t'
+const fn illegal_multiline(character: char) -> bool {
+    character.is_ascii_control() && character != '\t' && character != '\n'
 }
 
-fn illegal_multiline(c: char) -> bool {
-    is_ascii_ctrl(c) && c != '\t' && c != '\n'
+const fn is_ws(character: char) -> bool {
+    character == ' ' || character == '\t'
 }
 
-fn is_ws(c: char) -> bool {
-    c == ' ' || c == '\t'
+const fn is_ws_or_newline(character: char) -> bool {
+    character == ' ' || character == '\t' || character == '\n'
 }
 
-fn is_ws_or_newline(c: char) -> bool {
-    c == ' ' || c == '\t' || c == '\n'
+const fn is_bare_key(character: char) -> bool {
+    character.is_ascii_alphanumeric() || character == '-' || character == '_'
 }
 
-fn is_bare_key(c: char) -> bool {
-    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+const fn is_digit(character: char) -> bool {
+    character.is_ascii_digit()
 }
 
-struct Parser<'a> {
-    src: &'a [char],
+const fn is_sexagesimal_tens(character: char) -> bool {
+    matches!(character, '0'..='5')
 }
 
-impl Parser<'_> {
-    fn at(&self, pos: usize) -> Option<char> {
+/// A time of day as `_TIME_RE_STR` matches it.
+#[derive(Clone, Copy)]
+struct Clock {
+    hour: u32,
+    minute: u32,
+    second: u32,
+    micros: u32,
+}
+
+struct Parser {
+    src: Vec<char>,
+}
+
+impl Parser {
+    fn peek(&self, pos: usize) -> Option<char> {
         self.src.get(pos).copied()
+    }
+
+    /// The characters in `start..end`, cut short at the end of the document.
+    fn text(&self, start: usize, end: usize) -> String {
+        let stop = end.min(self.src.len());
+        self.src
+            .get(start..stop)
+            .unwrap_or_default()
+            .iter()
+            .collect()
     }
 
     fn starts_with(&self, pos: usize, text: &str) -> bool {
         text.chars()
             .enumerate()
-            .all(|(i, c)| self.at(pos + i) == Some(c))
+            .all(|(offset, character)| self.peek(pos.strict_add(offset)) == Some(character))
     }
 
     fn find(&self, pos: usize, text: &str) -> Option<usize> {
@@ -196,76 +240,77 @@ impl Parser<'_> {
         if pos > self.src.len() {
             return None;
         }
-        (pos..=self.src.len().saturating_sub(needle.len()))
-            .find(|&i| self.src[i..].starts_with(&needle))
+        (pos..=self.src.len().saturating_sub(needle.len())).find(|&index| {
+            self.src
+                .get(index..)
+                .is_some_and(|rest| rest.starts_with(&needle))
+        })
     }
 
     fn err(&self, pos: usize, msg: &str) -> String {
-        let coord = if pos >= self.src.len() {
-            "end of document".to_string()
-        } else {
-            let line = self.src[..pos].iter().filter(|c| **c == '\n').count() + 1;
-            let column = if line == 1 {
-                pos + 1
-            } else {
-                let last = self.src[..pos]
+        let coord = match self.src.get(..pos) {
+            Some(before) if pos < self.src.len() => {
+                let line = before
                     .iter()
-                    .rposition(|c| *c == '\n')
-                    .expect("line > 1");
-                pos - last
-            };
-            format!("line {line}, column {column}")
+                    .filter(|character| **character == '\n')
+                    .count()
+                    .strict_add(1);
+                let column = before
+                    .iter()
+                    .rposition(|character| *character == '\n')
+                    .map_or_else(|| pos.strict_add(1), |last| pos.strict_sub(last));
+                format!("line {line}, column {column}")
+            }
+            _ => "end of document".to_owned(),
         };
         format!("{msg} (at {coord})")
     }
 
-    fn skip_chars(&self, mut pos: usize, chars: fn(char) -> bool) -> usize {
-        while let Some(c) = self.at(pos) {
-            if !chars(c) {
-                break;
-            }
-            pos += 1;
+    fn skip_chars(&self, pos: usize, chars: CharClass) -> usize {
+        let mut end = pos;
+        while self.peek(end).is_some_and(chars) {
+            end = end.strict_add(1);
         }
-        pos
+        end
     }
 
     fn skip_until(
         &self,
-        mut pos: usize,
+        pos: usize,
         expect: &str,
-        error_on: fn(char) -> bool,
+        error_on: CharClass,
         error_on_eof: bool,
     ) -> Result<usize, String> {
         let new_pos = match self.find(pos, expect) {
             Some(found) => found,
-            None => {
-                if error_on_eof {
-                    return Err(self.err(self.src.len(), &format!("Expected {}", str_repr(expect))));
-                }
-                self.src.len()
+            None if error_on_eof => {
+                return Err(self.err(self.src.len(), &format!("Expected {}", str_repr(expect))));
             }
+            None => self.src.len(),
         };
-        if self.src[pos..new_pos].iter().any(|c| error_on(*c)) {
-            while !error_on(self.src[pos]) {
-                pos += 1;
-            }
-            let found = self.src[pos].to_string();
+        let skipped = self.src.get(pos..new_pos).unwrap_or_default();
+        if let Some((offset, found)) = skipped
+            .iter()
+            .enumerate()
+            .find(|(_, character)| error_on(**character))
+        {
             return Err(self.err(
-                pos,
-                &format!("Found invalid character {}", str_repr(&found)),
+                pos.strict_add(offset),
+                &format!("Found invalid character {}", str_repr(&found.to_string())),
             ));
         }
         Ok(new_pos)
     }
 
     fn skip_comment(&self, pos: usize) -> Result<usize, String> {
-        if self.at(pos) == Some('#') {
-            return self.skip_until(pos + 1, "\n", illegal_basic, false);
+        if self.peek(pos) == Some('#') {
+            return self.skip_until(pos.strict_add(1), "\n", illegal_basic, false);
         }
         Ok(pos)
     }
 
-    fn skip_comments_and_array_ws(&self, mut pos: usize) -> Result<usize, String> {
+    fn skip_comments_and_array_ws(&self, start: usize) -> Result<usize, String> {
+        let mut pos = start;
         loop {
             let before = pos;
             pos = self.skip_chars(pos, is_ws_or_newline);
@@ -280,43 +325,54 @@ impl Parser<'_> {
         let mut data = PyValue::Dict(Vec::new());
         let mut flags = Flags::default();
         let mut header: Key = Vec::new();
-        let mut pos = 0;
+        let mut pos = 0_usize;
         loop {
             pos = self.skip_chars(pos, is_ws);
-            let Some(c) = self.at(pos) else { break };
-            if c == '\n' {
-                pos += 1;
-                continue;
-            }
-            if is_bare_key(c) || c == '"' || c == '\'' {
-                pos = self.key_value_rule(pos, &mut data, &mut flags, &header)?;
-                pos = self.skip_chars(pos, is_ws);
-            } else if c == '[' {
-                let second = self.at(pos + 1);
-                flags.finalize_pending();
-                let (new_pos, new_header) = if second == Some('[') {
-                    self.create_list_rule(pos, &mut data, &mut flags)?
-                } else {
-                    self.create_dict_rule(pos, &mut data, &mut flags)?
-                };
-                pos = self.skip_chars(new_pos, is_ws);
-                header = new_header;
-            } else if c != '#' {
-                return Err(self.err(pos, "Invalid statement"));
+            let Some(first) = self.peek(pos) else { break };
+            match first {
+                '\n' => {
+                    pos = pos.strict_add(1);
+                    continue;
+                }
+                '[' => {
+                    let (end, new_header) = self.table_header(pos, &mut data, &mut flags)?;
+                    pos = self.skip_chars(end, is_ws);
+                    header = new_header;
+                }
+                '#' => {}
+                _ if is_bare_key(first) || first == '"' || first == '\'' => {
+                    pos = self.key_value_rule(pos, &mut data, &mut flags, &header)?;
+                    pos = self.skip_chars(pos, is_ws);
+                }
+                _ => return Err(self.err(pos, "Invalid statement")),
             }
             pos = self.skip_comment(pos)?;
-            let Some(c) = self.at(pos) else { break };
-            if c != '\n' {
-                return Err(self.err(pos, "Expected newline or end of document after a statement"));
+            match self.peek(pos) {
+                None => break,
+                Some('\n') => pos = pos.strict_add(1),
+                Some(_) => {
+                    return Err(
+                        self.err(pos, "Expected newline or end of document after a statement")
+                    );
+                }
             }
-            pos += 1;
         }
         Ok(data)
     }
 
-    fn create_dict_rule(&self, pos: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
-        let pos = self.skip_chars(pos + 1, is_ws);
-        let (pos, key) = self.parse_key(pos)?;
+    /// A `[table]` or `[[array of tables]]` header at `pos`.
+    fn table_header(&self, pos: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
+        flags.finalize_pending();
+        if self.peek(pos.strict_add(1)) == Some('[') {
+            self.create_list_rule(pos, data, flags)
+        } else {
+            self.create_dict_rule(pos, data, flags)
+        }
+    }
+
+    fn create_dict_rule(&self, start: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
+        let key_start = self.skip_chars(start.strict_add(1), is_ws);
+        let (pos, key) = self.parse_key(key_start)?;
         if flags.is(&key, EXPLICIT_NEST) || flags.is(&key, FROZEN) {
             return Err(self.err(pos, &format!("Cannot declare {} twice", key_repr(&key))));
         }
@@ -327,12 +383,12 @@ impl Parser<'_> {
         if !self.starts_with(pos, "]") {
             return Err(self.err(pos, "Expected ']' at the end of a table declaration"));
         }
-        Ok((pos + 1, key))
+        Ok((pos.strict_add(1), key))
     }
 
-    fn create_list_rule(&self, pos: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
-        let pos = self.skip_chars(pos + 2, is_ws);
-        let (pos, key) = self.parse_key(pos)?;
+    fn create_list_rule(&self, start: usize, data: &mut PyValue, flags: &mut Flags) -> Parsed<Key> {
+        let key_start = self.skip_chars(start.strict_add(2), is_ws);
+        let (pos, key) = self.parse_key(key_start)?;
         if flags.is(&key, FROZEN) {
             return Err(self.err(
                 pos,
@@ -347,22 +403,28 @@ impl Parser<'_> {
         if !self.starts_with(pos, "]]") {
             return Err(self.err(pos, "Expected ']]' at the end of an array declaration"));
         }
-        Ok((pos + 2, key))
+        Ok((pos.strict_add(2), key))
     }
 
     fn key_value_rule(
         &self,
-        pos: usize,
+        start: usize,
         data: &mut PyValue,
         flags: &mut Flags,
         header: &Key,
     ) -> Result<usize, String> {
-        let (pos, key, value) = self.parse_key_value_pair(pos)?;
-        let (key_parent, key_stem) = key.split_at(key.len() - 1);
-        let key_stem = &key_stem[0];
+        let (pos, key, value) = self.parse_key_value_pair(start)?;
+        // `parse_key` always yields at least one part.
+        let Some((key_stem, key_parent)) = key.split_last() else {
+            return Err(self.err(pos, "Invalid statement"));
+        };
         let abs_key_parent: Key = header.iter().chain(key_parent).cloned().collect();
-        for i in 1..key.len() {
-            let cont_key: Key = header.iter().chain(&key[..i]).cloned().collect();
+        for depth in 1..key.len() {
+            let cont_key: Key = header
+                .iter()
+                .chain(key.iter().take(depth))
+                .cloned()
+                .collect();
             if flags.is(&cont_key, EXPLICIT_NEST) {
                 return Err(self.err(
                     pos,
@@ -394,75 +456,77 @@ impl Parser<'_> {
         Ok(pos)
     }
 
-    fn parse_key_value_pair(&self, pos: usize) -> Result<(usize, Key, PyValue), String> {
-        let (pos, key) = self.parse_key(pos)?;
-        if self.at(pos) != Some('=') {
-            return Err(self.err(pos, "Expected '=' after a key in a key/value pair"));
+    fn parse_key_value_pair(&self, start: usize) -> Result<(usize, Key, PyValue), String> {
+        let (key_end, key) = self.parse_key(start)?;
+        if self.peek(key_end) != Some('=') {
+            return Err(self.err(key_end, "Expected '=' after a key in a key/value pair"));
         }
-        let pos = self.skip_chars(pos + 1, is_ws);
-        let (pos, value) = self.parse_value(pos)?;
+        let value_start = self.skip_chars(key_end.strict_add(1), is_ws);
+        let (pos, value) = self.parse_value(value_start)?;
         Ok((pos, key, value))
     }
 
-    fn parse_key(&self, pos: usize) -> Parsed<Key> {
-        let (mut pos, part) = self.parse_key_part(pos)?;
-        let mut key = vec![part];
-        pos = self.skip_chars(pos, is_ws);
-        while self.at(pos) == Some('.') {
-            pos = self.skip_chars(pos + 1, is_ws);
-            let (new_pos, part) = self.parse_key_part(pos)?;
+    fn parse_key(&self, start: usize) -> Parsed<Key> {
+        let (first_end, first) = self.parse_key_part(start)?;
+        let mut key = vec![first];
+        let mut pos = self.skip_chars(first_end, is_ws);
+        while self.peek(pos) == Some('.') {
+            pos = self.skip_chars(pos.strict_add(1), is_ws);
+            let (part_end, part) = self.parse_key_part(pos)?;
             key.push(part);
-            pos = self.skip_chars(new_pos, is_ws);
+            pos = self.skip_chars(part_end, is_ws);
         }
         Ok((pos, key))
     }
 
     fn parse_key_part(&self, pos: usize) -> Parsed<String> {
-        match self.at(pos) {
-            Some(c) if is_bare_key(c) => {
+        match self.peek(pos) {
+            Some(character) if is_bare_key(character) => {
                 let end = self.skip_chars(pos, is_bare_key);
-                Ok((end, self.src[pos..end].iter().collect()))
+                Ok((end, self.text(pos, end)))
             }
             Some('\'') => self.parse_literal_str(pos),
-            Some('"') => self.parse_basic_str(pos + 1, false),
+            Some('"') => self.parse_basic_str(pos.strict_add(1), false),
             _ => Err(self.err(pos, "Invalid initial character for a key part")),
         }
     }
 
-    fn parse_array(&self, pos: usize) -> Parsed<PyValue> {
+    fn parse_array(&self, start: usize) -> Parsed<PyValue> {
         let mut array = Vec::new();
-        let mut pos = self.skip_comments_and_array_ws(pos + 1)?;
+        let mut pos = self.skip_comments_and_array_ws(start.strict_add(1))?;
         if self.starts_with(pos, "]") {
-            return Ok((pos + 1, PyValue::List(array)));
+            return Ok((pos.strict_add(1), PyValue::List(array)));
         }
         loop {
             let (new_pos, value) = self.parse_value(pos)?;
             array.push(value);
             pos = self.skip_comments_and_array_ws(new_pos)?;
-            match self.at(pos) {
-                Some(']') => return Ok((pos + 1, PyValue::List(array))),
+            match self.peek(pos) {
+                Some(']') => return Ok((pos.strict_add(1), PyValue::List(array))),
                 Some(',') => {}
                 _ => return Err(self.err(pos, "Unclosed array")),
             }
-            pos = self.skip_comments_and_array_ws(pos + 1)?;
+            pos = self.skip_comments_and_array_ws(pos.strict_add(1))?;
             if self.starts_with(pos, "]") {
-                return Ok((pos + 1, PyValue::List(array)));
+                return Ok((pos.strict_add(1), PyValue::List(array)));
             }
         }
     }
 
-    fn parse_inline_table(&self, pos: usize) -> Parsed<PyValue> {
+    fn parse_inline_table(&self, start: usize) -> Parsed<PyValue> {
         let mut nested = PyValue::Dict(Vec::new());
         let mut flags = Flags::default();
-        let mut pos = self.skip_chars(pos + 1, is_ws);
+        let mut pos = self.skip_chars(start.strict_add(1), is_ws);
         if self.starts_with(pos, "}") {
-            return Ok((pos + 1, nested));
+            return Ok((pos.strict_add(1), nested));
         }
         loop {
             let (new_pos, key, value) = self.parse_key_value_pair(pos)?;
             pos = new_pos;
-            let (key_parent, key_stem) = key.split_at(key.len() - 1);
-            let key_stem = &key_stem[0];
+            // `parse_key` always yields at least one part.
+            let Some((key_stem, key_parent)) = key.split_last() else {
+                return Err(self.err(pos, "Invalid initial character for a key part"));
+            };
             if flags.is(&key, FROZEN) {
                 return Err(self.err(
                     pos,
@@ -481,36 +545,23 @@ impl Parser<'_> {
             let is_container = matches!(value, PyValue::Dict(_) | PyValue::List(_));
             nest.push((key_stem.clone(), value));
             pos = self.skip_chars(pos, is_ws);
-            match self.at(pos) {
-                Some('}') => return Ok((pos + 1, nested)),
+            match self.peek(pos) {
+                Some('}') => return Ok((pos.strict_add(1), nested)),
                 Some(',') => {}
                 _ => return Err(self.err(pos, "Unclosed inline table")),
             }
             if is_container {
                 flags.set(&key, FROZEN, true);
             }
-            pos = self.skip_chars(pos + 1, is_ws);
+            pos = self.skip_chars(pos.strict_add(1), is_ws);
         }
     }
 
-    fn parse_basic_str_escape(&self, pos: usize, multiline: bool) -> Parsed<String> {
-        let escape_id: String = self.src[pos..(pos + 2).min(self.src.len())]
-            .iter()
-            .collect();
-        let mut pos = pos + 2;
+    fn parse_basic_str_escape(&self, start: usize, multiline: bool) -> Parsed<String> {
+        let escape_id = self.text(start, start.strict_add(2));
+        let pos = start.strict_add(2);
         if multiline && matches!(escape_id.as_str(), "\\ " | "\\\t" | "\\\n") {
-            if escape_id != "\\\n" {
-                pos = self.skip_chars(pos, is_ws);
-                let Some(c) = self.at(pos) else {
-                    return Ok((pos, String::new()));
-                };
-                if c != '\n' {
-                    return Err(self.err(pos, "Unescaped '\\' in a string"));
-                }
-                pos += 1;
-            }
-            pos = self.skip_chars(pos, is_ws_or_newline);
-            return Ok((pos, String::new()));
+            return self.skip_escaped_newline(pos, escape_id == "\\\n");
         }
         match escape_id.as_str() {
             "\\u" => self.parse_hex_char(pos, 4),
@@ -526,274 +577,299 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_hex_char(&self, pos: usize, hex_len: usize) -> Parsed<String> {
-        let end = (pos + hex_len).min(self.src.len());
-        let hex: String = self.src[pos..end].iter().collect();
-        if hex.chars().count() != hex_len || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
-            return Err(self.err(pos, "Invalid hex value"));
+    /// A line-ending backslash in a multiline string: the whitespace up to the newline
+    /// (unless the backslash was right before it), then all whitespace after it.
+    fn skip_escaped_newline(&self, start: usize, at_newline: bool) -> Parsed<String> {
+        let mut pos = start;
+        if !at_newline {
+            pos = self.skip_chars(pos, is_ws);
+            match self.peek(pos) {
+                None => return Ok((pos, String::new())),
+                Some('\n') => pos = pos.strict_add(1),
+                Some(_) => return Err(self.err(pos, "Unescaped '\\' in a string")),
+            }
         }
-        let pos = pos + hex_len;
-        let code = u32::from_str_radix(&hex, 16).expect("hex digits");
-        match char::from_u32(code) {
-            Some(c) => Ok((pos, c.to_string())),
-            None => Err(self.err(pos, "Escaped character is not a Unicode scalar value")),
+        Ok((self.skip_chars(pos, is_ws_or_newline), String::new()))
+    }
+
+    fn parse_hex_char(&self, start: usize, hex_len: usize) -> Parsed<String> {
+        let hex = self.text(start, start.strict_add(hex_len));
+        if hex.chars().count() != hex_len
+            || !hex.chars().all(|character| character.is_ascii_hexdigit())
+        {
+            return Err(self.err(start, "Invalid hex value"));
         }
+        let pos = start.strict_add(hex_len);
+        let Ok(code) = u32::from_str_radix(&hex, 16) else {
+            return Err(self.err(start, "Invalid hex value"));
+        };
+        let Some(character) = char::from_u32(code) else {
+            return Err(self.err(pos, "Escaped character is not a Unicode scalar value"));
+        };
+        Ok((pos, character.to_string()))
     }
 
     fn parse_literal_str(&self, pos: usize) -> Parsed<String> {
-        let start = pos + 1;
+        let start = pos.strict_add(1);
         let end = self.skip_until(start, "'", illegal_basic, true)?;
-        Ok((end + 1, self.src[start..end].iter().collect()))
+        Ok((end.strict_add(1), self.text(start, end)))
     }
 
-    fn parse_multiline_str(&self, pos: usize, literal: bool) -> Parsed<String> {
-        let mut pos = pos + 3;
+    fn parse_multiline_str(&self, start: usize, literal: bool) -> Parsed<String> {
+        let mut pos = start.strict_add(3);
         if self.starts_with(pos, "\n") {
-            pos += 1;
+            pos = pos.strict_add(1);
         }
         let (delim, mut result);
         if literal {
             delim = '\'';
             let end = self.skip_until(pos, "'''", illegal_multiline, true)?;
-            result = self.src[pos..end].iter().collect::<String>();
-            pos = end + 3;
+            result = self.text(pos, end);
+            pos = end.strict_add(3);
         } else {
             delim = '"';
             let (new_pos, parsed) = self.parse_basic_str(pos, true)?;
             pos = new_pos;
             result = parsed;
         }
-        if self.at(pos) != Some(delim) {
+        if self.peek(pos) != Some(delim) {
             return Ok((pos, result));
         }
-        pos += 1;
+        pos = pos.strict_add(1);
         result.push(delim);
-        if self.at(pos) != Some(delim) {
+        if self.peek(pos) != Some(delim) {
             return Ok((pos, result));
         }
-        pos += 1;
+        pos = pos.strict_add(1);
         result.push(delim);
         Ok((pos, result))
     }
 
-    fn parse_basic_str(&self, mut pos: usize, multiline: bool) -> Parsed<String> {
+    fn parse_basic_str(&self, begin: usize, multiline: bool) -> Parsed<String> {
         let error_on = if multiline {
             illegal_multiline
         } else {
             illegal_basic
         };
         let mut result = String::new();
-        let mut start = pos;
+        let mut start = begin;
+        let mut pos = begin;
         loop {
-            let Some(c) = self.at(pos) else {
+            let Some(character) = self.peek(pos) else {
                 return Err(self.err(pos, "Unterminated string"));
             };
-            if c == '"' {
-                if !multiline {
-                    result.extend(&self.src[start..pos]);
-                    return Ok((pos + 1, result));
+            match character {
+                '"' if !multiline => {
+                    result.push_str(&self.text(start, pos));
+                    return Ok((pos.strict_add(1), result));
                 }
-                if self.starts_with(pos, "\"\"\"") {
-                    result.extend(&self.src[start..pos]);
-                    return Ok((pos + 3, result));
+                '"' if self.starts_with(pos, "\"\"\"") => {
+                    result.push_str(&self.text(start, pos));
+                    return Ok((pos.strict_add(3), result));
                 }
-                pos += 1;
-                continue;
+                '\\' => {
+                    result.push_str(&self.text(start, pos));
+                    let (new_pos, escaped) = self.parse_basic_str_escape(pos, multiline)?;
+                    result.push_str(&escaped);
+                    pos = new_pos;
+                    start = pos;
+                    continue;
+                }
+                _ if error_on(character) => {
+                    return Err(self.err(
+                        pos,
+                        &format!("Illegal character {}", str_repr(&character.to_string())),
+                    ));
+                }
+                _ => {}
             }
-            if c == '\\' {
-                result.extend(&self.src[start..pos]);
-                let (new_pos, escaped) = self.parse_basic_str_escape(pos, multiline)?;
-                result.push_str(&escaped);
-                pos = new_pos;
-                start = pos;
-                continue;
-            }
-            if error_on(c) {
-                return Err(self.err(
-                    pos,
-                    &format!("Illegal character {}", str_repr(&c.to_string())),
-                ));
-            }
-            pos += 1;
+            pos = pos.strict_add(1);
         }
     }
 
+    /// A string value: basic, literal, or either multiline flavour.
+    fn parse_string_value(&self, pos: usize, quote: char) -> Parsed<PyValue> {
+        let (end, text) = if quote == '"' {
+            if self.starts_with(pos, "\"\"\"") {
+                self.parse_multiline_str(pos, false)?
+            } else {
+                self.parse_basic_str(pos.strict_add(1), false)?
+            }
+        } else if self.starts_with(pos, "'''") {
+            self.parse_multiline_str(pos, true)?
+        } else {
+            self.parse_literal_str(pos)?
+        };
+        Ok((end, PyValue::Str(text)))
+    }
+
     fn parse_value(&self, pos: usize) -> Parsed<PyValue> {
-        let c = self.at(pos);
-        match c {
-            Some('"') => {
-                let (pos, text) = if self.starts_with(pos, "\"\"\"") {
-                    self.parse_multiline_str(pos, false)?
-                } else {
-                    self.parse_basic_str(pos + 1, false)?
-                };
-                return Ok((pos, PyValue::Str(text)));
-            }
-            Some('\'') => {
-                let (pos, text) = if self.starts_with(pos, "'''") {
-                    self.parse_multiline_str(pos, true)?
-                } else {
-                    self.parse_literal_str(pos)?
-                };
-                return Ok((pos, PyValue::Str(text)));
-            }
+        match self.peek(pos) {
+            Some(quote @ ('"' | '\'')) => return self.parse_string_value(pos, quote),
             Some('t') if self.starts_with(pos, "true") => {
-                return Ok((pos + 4, PyValue::Bool(true)))
+                return Ok((pos.strict_add(4), PyValue::Bool(true)));
             }
             Some('f') if self.starts_with(pos, "false") => {
-                return Ok((pos + 5, PyValue::Bool(false)))
+                return Ok((pos.strict_add(5), PyValue::Bool(false)));
             }
             Some('[') => return self.parse_array(pos),
             Some('{') => return self.parse_inline_table(pos),
             _ => {}
         }
         if let Some(found) = self.match_datetime(pos) {
-            return match found.value() {
-                Some(value) => Ok((found.end, value)),
-                None => Err(self.err(pos, "Invalid date or datetime")),
-            };
+            return found.value().map_or_else(
+                || Err(self.err(pos, "Invalid date or datetime")),
+                |value| Ok((found.end, value)),
+            );
         }
-        if let Some((end, time)) = self.match_time(pos) {
+        if let Some((end, clock)) = self.match_time(pos) {
             return Ok((
                 end,
                 PyValue::Time {
-                    hour: time.0,
-                    minute: time.1,
-                    second: time.2,
-                    micros: time.3,
+                    hour: clock.hour,
+                    minute: clock.minute,
+                    second: clock.second,
+                    micros: clock.micros,
                 },
             ));
         }
         if let Some((end, is_float)) = self.match_number(pos) {
-            let text: String = self.src[pos..end].iter().collect();
-            return Ok((
-                end,
-                if is_float {
-                    PyValue::Float(parse_float(&text))
-                } else {
-                    PyValue::Int(parse_int(&text))
-                },
-            ));
+            let text = self.text(pos, end);
+            let value = if is_float {
+                parse_float(&text).map(PyValue::Float)
+            } else {
+                parse_int(&text).map(PyValue::Int)
+            };
+            return value.map_or_else(
+                || Err(self.err(pos, "Invalid value")),
+                |number| Ok((end, number)),
+            );
         }
-        let first_three: String = self.src[pos.min(self.src.len())..(pos + 3).min(self.src.len())]
-            .iter()
-            .collect();
-        if first_three == "inf" || first_three == "nan" {
-            return Ok((pos + 3, PyValue::Float(parse_float(&first_three))));
-        }
-        let first_four: String = self.src[pos.min(self.src.len())..(pos + 4).min(self.src.len())]
-            .iter()
-            .collect();
-        if matches!(first_four.as_str(), "-inf" | "+inf" | "-nan" | "+nan") {
-            return Ok((pos + 4, PyValue::Float(parse_float(&first_four))));
+        self.parse_special_float(pos)
+    }
+
+    /// `inf` and `nan`, optionally signed.
+    fn parse_special_float(&self, pos: usize) -> Parsed<PyValue> {
+        for len in [3, 4] {
+            let text = self.text(pos.min(self.src.len()), pos.strict_add(len));
+            let special = match len {
+                3 => text == "inf" || text == "nan",
+                _ => matches!(text.as_str(), "-inf" | "+inf" | "-nan" | "+nan"),
+            };
+            if let Some(value) = parse_float(&text).filter(|_| special) {
+                return Ok((pos.strict_add(len), PyValue::Float(value)));
+            }
         }
         Err(self.err(pos, "Invalid value"))
     }
 
-    fn digit_at(&self, pos: usize, ok: fn(char) -> bool) -> bool {
-        self.at(pos).is_some_and(ok)
+    fn digit_at(&self, pos: usize, accepts: CharClass) -> bool {
+        self.peek(pos).is_some_and(accepts)
     }
 
     /// `[0-9]{n}` at pos, as a number.
     fn fixed_digits(&self, pos: usize, n: usize) -> Option<u32> {
-        let mut value = 0;
-        for i in 0..n {
-            let d = self.at(pos + i)?.to_digit(10)?;
-            value = value * 10 + d;
+        let mut value = 0_u32;
+        for character in self.src.get(pos..pos.strict_add(n))? {
+            value = value.strict_mul(10).strict_add(character.to_digit(10)?);
         }
         Some(value)
     }
 
-    /// `_TIME_RE_STR`: (end, (hour, minute, second, micros)).
-    fn match_time(&self, pos: usize) -> Option<(usize, (u32, u32, u32, u32))> {
-        let first = self.at(pos)?;
+    /// `_TIME_RE_STR`: where the match ends, and the time it spells.
+    fn match_time(&self, pos: usize) -> Option<(usize, Clock)> {
+        let first = self.peek(pos)?;
         let hour = self.fixed_digits(pos, 2)?;
         let hour_ok = matches!(first, '0' | '1')
-            || (first == '2' && self.at(pos + 1).is_some_and(|c| ('0'..='3').contains(&c)));
-        if !hour_ok || self.at(pos + 2) != Some(':') {
+            || (first == '2'
+                && self.digit_at(pos.strict_add(1), |character| {
+                    matches!(character, '0'..='3')
+                }));
+        if !hour_ok || self.peek(pos.strict_add(2)) != Some(':') {
             return None;
         }
-        if !self.digit_at(pos + 3, |c| ('0'..='5').contains(&c)) {
+        if !self.digit_at(pos.strict_add(3), is_sexagesimal_tens) {
             return None;
         }
-        let minute = self.fixed_digits(pos + 3, 2)?;
-        if self.at(pos + 5) != Some(':') || !self.digit_at(pos + 6, |c| ('0'..='5').contains(&c)) {
+        let minute = self.fixed_digits(pos.strict_add(3), 2)?;
+        if self.peek(pos.strict_add(5)) != Some(':')
+            || !self.digit_at(pos.strict_add(6), is_sexagesimal_tens)
+        {
             return None;
         }
-        let second = self.fixed_digits(pos + 6, 2)?;
-        let mut end = pos + 8;
+        let second = self.fixed_digits(pos.strict_add(6), 2)?;
+        let mut end = pos.strict_add(8);
         let mut micros = 0;
-        if self.at(end) == Some('.') && self.digit_at(end + 1, |c| c.is_ascii_digit()) {
-            let mut k = end + 1;
-            let mut text = String::new();
-            while self.digit_at(k, |c| c.is_ascii_digit()) {
-                if text.len() < 6 {
-                    text.push(self.src[k]);
-                }
-                k += 1;
-            }
-            while text.len() < 6 {
-                text.push('0');
-            }
-            micros = text.parse().expect("digits");
-            end = k;
+        if self.peek(end) == Some('.') && self.digit_at(end.strict_add(1), is_digit) {
+            (end, micros) = self.fraction(end.strict_add(1))?;
         }
-        Some((end, (hour, minute, second, micros)))
+        Some((
+            end,
+            Clock {
+                hour,
+                minute,
+                second,
+                micros,
+            },
+        ))
+    }
+
+    /// The digits of a fractional second from `start`: where they end, and the first
+    /// six as microseconds (padded with zeros).
+    fn fraction(&self, start: usize) -> Option<(usize, u32)> {
+        let end = self.skip_chars(start, is_digit);
+        let mut digits = self.text(start, end);
+        digits.truncate(6);
+        Some((end, format!("{digits:0<6}").parse().ok()?))
     }
 
     fn match_datetime(&self, pos: usize) -> Option<DateMatch> {
         let year = self.fixed_digits(pos, 4)?;
-        if self.at(pos + 4) != Some('-') {
+        if self.peek(pos.strict_add(4)) != Some('-') {
             return None;
         }
-        let month = self.fixed_digits(pos + 5, 2)?;
-        let m0 = self.src[pos + 5];
-        if !((m0 == '0' && month >= 1) || (m0 == '1' && month <= 12)) {
+        let month = self.fixed_digits(pos.strict_add(5), 2)?;
+        let month_tens = self.peek(pos.strict_add(5))?;
+        if !((month_tens == '0' && month >= 1) || (month_tens == '1' && month <= 12)) {
             return None;
         }
-        if self.at(pos + 7) != Some('-') {
+        if self.peek(pos.strict_add(7)) != Some('-') {
             return None;
         }
-        let day = self.fixed_digits(pos + 8, 2)?;
-        let d0 = self.src[pos + 8];
-        if !((d0 == '0' && day >= 1) || d0 == '1' || d0 == '2' || (d0 == '3' && day <= 31)) {
+        let day = self.fixed_digits(pos.strict_add(8), 2)?;
+        let day_tens = self.peek(pos.strict_add(8))?;
+        if !((day_tens == '0' && day >= 1)
+            || day_tens == '1'
+            || day_tens == '2'
+            || (day_tens == '3' && day <= 31))
+        {
             return None;
         }
         let mut found = DateMatch {
-            end: pos + 10,
+            end: pos.strict_add(10),
             year,
             month,
             day,
             time: None,
-            tz: None,
+            offset: None,
         };
-        if !matches!(self.at(pos + 10), Some('T' | 't' | ' ')) {
+        if !matches!(self.peek(pos.strict_add(10)), Some('T' | 't' | ' ')) {
             return Some(found);
         }
-        let Some((end, time)) = self.match_time(pos + 11) else {
+        let Some((end, clock)) = self.match_time(pos.strict_add(11)) else {
             return Some(found);
         };
         found.end = end;
-        found.time = Some(time);
-        match self.at(end) {
+        found.time = Some(clock);
+        match self.peek(end) {
             Some('Z' | 'z') => {
-                found.end = end + 1;
-                found.tz = Some(0);
+                found.end = end.strict_add(1);
+                found.offset = Some(0_i32);
             }
             Some(sign @ ('+' | '-')) => {
-                let h0 = self.at(end + 1);
-                let hours = self.fixed_digits(end + 1, 2);
-                let hour_ok = matches!(h0, Some('0' | '1'))
-                    || (h0 == Some('2') && hours.is_some_and(|h| h <= 23));
-                let minutes_ok = self.at(end + 3) == Some(':')
-                    && self.digit_at(end + 4, |c| ('0'..='5').contains(&c));
-                let minutes = self.fixed_digits(end + 4, 2);
-                if let (true, Some(hours), true, Some(minutes)) =
-                    (hour_ok, hours, minutes_ok, minutes)
-                {
-                    let seconds = (hours * 3600 + minutes * 60) as i32;
-                    found.tz = Some(if sign == '+' { seconds } else { -seconds });
-                    found.end = end + 6;
+                if let Some(seconds) = self.utc_offset(end, sign) {
+                    found.offset = Some(seconds);
+                    found.end = end.strict_add(6);
                 }
             }
             _ => {}
@@ -801,58 +877,86 @@ impl Parser<'_> {
         Some(found)
     }
 
+    /// The `HH:MM` after the `sign` at `pos`, as signed seconds; `None` if it does not
+    /// match.
+    fn utc_offset(&self, pos: usize, sign: char) -> Option<i32> {
+        let hour_tens = self.peek(pos.strict_add(1));
+        let hours = self.fixed_digits(pos.strict_add(1), 2);
+        let hour_ok = matches!(hour_tens, Some('0' | '1'))
+            || (hour_tens == Some('2') && hours.is_some_and(|value| value <= 23));
+        let minutes_ok = self.peek(pos.strict_add(3)) == Some(':')
+            && self.digit_at(pos.strict_add(4), is_sexagesimal_tens);
+        let minutes = self.fixed_digits(pos.strict_add(4), 2);
+        if !hour_ok || !minutes_ok {
+            return None;
+        }
+        let seconds =
+            i32::try_from(hours?.strict_mul(3600).strict_add(minutes?.strict_mul(60))).ok()?;
+        Some(if sign == '+' {
+            seconds
+        } else {
+            seconds.strict_neg()
+        })
+    }
+
+    /// `d(?:_?d)*` from `start`, whose first digit was already checked: where it ends.
+    fn digit_run(&self, start: usize, accepts: CharClass) -> usize {
+        let mut end = start.strict_add(1);
+        loop {
+            if self.digit_at(end, accepts) {
+                end = end.strict_add(1);
+            } else if self.peek(end) == Some('_') && self.digit_at(end.strict_add(1), accepts) {
+                end = end.strict_add(2);
+            } else {
+                return end;
+            }
+        }
+    }
+
+    /// `0x`, `0o` or `0b` and its digits at `pos`: where the match ends.
+    fn match_prefixed_int(&self, pos: usize) -> Option<usize> {
+        if self.peek(pos) != Some('0') {
+            return None;
+        }
+        let accepts: CharClass = match self.peek(pos.strict_add(1))? {
+            'x' => |character: char| character.is_ascii_hexdigit(),
+            'b' => |character: char| character == '0' || character == '1',
+            'o' => |character: char| matches!(character, '0'..='7'),
+            _ => return None,
+        };
+        let digits = pos.strict_add(2);
+        self.digit_at(digits, accepts)
+            .then(|| self.digit_run(digits, accepts))
+    }
+
     /// `RE_NUMBER`: (end, whether the float part matched something).
     fn match_number(&self, pos: usize) -> Option<(usize, bool)> {
-        let run = |mut k: usize, ok: fn(char) -> bool| -> usize {
-            // `d(?:_?d)*` after the first digit was checked.
-            k += 1;
-            loop {
-                if self.digit_at(k, ok) {
-                    k += 1;
-                } else if self.at(k) == Some('_') && self.digit_at(k + 1, ok) {
-                    k += 2;
-                } else {
-                    return k;
-                }
-            }
-        };
-        if self.at(pos) == Some('0') {
-            let prefixed: Option<fn(char) -> bool> = match self.at(pos + 1) {
-                Some('x') => Some(|c: char| c.is_ascii_hexdigit()),
-                Some('b') => Some(|c: char| c == '0' || c == '1'),
-                Some('o') => Some(|c: char| ('0'..='7').contains(&c)),
-                _ => None,
-            };
-            if let Some(ok) = prefixed {
-                if self.digit_at(pos + 2, ok) {
-                    return Some((run(pos + 2, ok), false));
-                }
-            }
+        if let Some(end) = self.match_prefixed_int(pos) {
+            return Some((end, false));
         }
-        let mut k = pos;
-        if matches!(self.at(k), Some('+' | '-')) {
-            k += 1;
+        let mut end = pos;
+        if matches!(self.peek(end), Some('+' | '-')) {
+            end = end.strict_add(1);
         }
-        let decimal = |c: char| c.is_ascii_digit();
-        match self.at(k) {
-            Some('0') => k += 1,
-            Some(c) if ('1'..='9').contains(&c) => k = run(k, decimal),
+        match self.peek(end) {
+            Some('0') => end = end.strict_add(1),
+            Some('1'..='9') => end = self.digit_run(end, is_digit),
             _ => return None,
         }
-        let integer_end = k;
-        if self.at(k) == Some('.') && self.digit_at(k + 1, decimal) {
-            k = run(k + 1, decimal);
+        let integer_end = end;
+        if self.peek(end) == Some('.') && self.digit_at(end.strict_add(1), is_digit) {
+            end = self.digit_run(end.strict_add(1), is_digit);
         }
-        if matches!(self.at(k), Some('e' | 'E')) {
-            let mut e = k + 1;
-            if matches!(self.at(e), Some('+' | '-')) {
-                e += 1;
+        if matches!(self.peek(end), Some('e' | 'E')) {
+            let mut exponent = end.strict_add(1);
+            if matches!(self.peek(exponent), Some('+' | '-')) {
+                exponent = exponent.strict_add(1);
             }
-            if self.digit_at(e, decimal) {
-                k = run(e, decimal);
+            if self.digit_at(exponent, is_digit) {
+                end = self.digit_run(exponent, is_digit);
             }
         }
-        Some((k, k > integer_end))
+        Some((end, end > integer_end))
     }
 }
 
@@ -861,12 +965,12 @@ struct DateMatch {
     year: u32,
     month: u32,
     day: u32,
-    time: Option<(u32, u32, u32, u32)>,
-    tz: Option<i32>,
+    time: Option<Clock>,
+    offset: Option<i32>,
 }
 
 impl DateMatch {
-    /// `match_to_datetime`; None where `date`/`datetime` raise ValueError.
+    /// `match_to_datetime`; None where `date`/`datetime` raise `ValueError`.
     fn value(&self) -> Option<PyValue> {
         let leap = (self.year.is_multiple_of(4) && !self.year.is_multiple_of(100))
             || self.year.is_multiple_of(400);
@@ -880,79 +984,78 @@ impl DateMatch {
             return None;
         }
         let (year, month, day) = (self.year, self.month, self.day);
-        Some(match self.time {
-            None => PyValue::Date { year, month, day },
-            Some((hour, minute, second, micros)) => PyValue::DateTime {
-                year,
-                month,
-                day,
-                hour,
-                minute,
-                second,
-                micros,
-                tz: self.tz.map(Offset),
-            },
-        })
+        Some(
+            self.time
+                .map_or(PyValue::Date { year, month, day }, |clock| {
+                    PyValue::DateTime {
+                        year,
+                        month,
+                        day,
+                        hour: clock.hour,
+                        minute: clock.minute,
+                        second: clock.second,
+                        micros: clock.micros,
+                        tzinfo: self.offset.map(Offset),
+                    }
+                }),
+        )
     }
 }
 
-/// `float(text)`; Python accepts the underscores TOML allows.
-fn parse_float(text: &str) -> f64 {
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
+/// `float(text)`; Python accepts the underscores TOML allows. `None` for text `float`
+/// rejects, which `RE_NUMBER` never matches.
+fn parse_float(text: &str) -> Option<f64> {
+    let cleaned: String = text.chars().filter(|character| *character != '_').collect();
     match cleaned.as_str() {
-        "inf" | "+inf" => f64::INFINITY,
-        "-inf" => f64::NEG_INFINITY,
-        "nan" | "+nan" | "-nan" => f64::NAN,
-        other => other.parse().expect("RE_NUMBER only matches valid floats"),
+        "inf" | "+inf" => Some(f64::INFINITY),
+        "-inf" => Some(f64::NEG_INFINITY),
+        "nan" | "+nan" | "-nan" => Some(f64::NAN),
+        other => other.parse().ok(),
     }
 }
 
-/// `int(text, 0)`, as its decimal repr.
-fn parse_int(text: &str) -> String {
-    let cleaned: String = text.chars().filter(|c| *c != '_').collect();
-    let (negative, body) = match cleaned.strip_prefix('-') {
-        Some(rest) => (true, rest.to_string()),
-        None => (
-            false,
-            cleaned.strip_prefix('+').unwrap_or(&cleaned).to_string(),
-        ),
-    };
-    let (radix, digits) = if let Some(rest) = body.strip_prefix("0x") {
-        (16, rest)
-    } else if let Some(rest) = body.strip_prefix("0o") {
-        (8, rest)
-    } else if let Some(rest) = body.strip_prefix("0b") {
-        (2, rest)
-    } else {
-        (10, body.as_str())
-    };
-    // Little-endian base 10**9 limbs.
+/// Little-endian limbs of `parse_int`'s arbitrary-precision arithmetic.
+const LIMB: u64 = 1_000_000_000;
+
+/// `int(text, 0)`, as its decimal repr. `None` for text `int` rejects, which
+/// `RE_NUMBER` never matches.
+fn parse_int(text: &str) -> Option<String> {
+    let cleaned: String = text.chars().filter(|character| *character != '_').collect();
+    let (negative, body) = cleaned.strip_prefix('-').map_or_else(
+        || (false, cleaned.strip_prefix('+').unwrap_or(&cleaned)),
+        |rest| (true, rest),
+    );
+    let (radix, digits) = [("0x", 16_u32), ("0o", 8_u32), ("0b", 2_u32)]
+        .into_iter()
+        .find_map(|(prefix, radix)| Some((radix, body.strip_prefix(prefix)?)))
+        .unwrap_or((10_u32, body));
     let mut limbs: Vec<u64> = vec![0];
-    for c in digits.chars() {
-        let mut carry = c.to_digit(radix).expect("digit") as u64;
-        for limb in limbs.iter_mut() {
-            let value = *limb * radix as u64 + carry;
-            *limb = value % 1_000_000_000;
-            carry = value / 1_000_000_000;
+    for character in digits.chars() {
+        let mut carry = u64::from(character.to_digit(radix)?);
+        for limb in &mut limbs {
+            let value = limb.strict_mul(u64::from(radix)).strict_add(carry);
+            *limb = value.strict_rem(LIMB);
+            carry = value.strict_div(LIMB);
         }
         while carry > 0 {
-            limbs.push(carry % 1_000_000_000);
-            carry /= 1_000_000_000;
+            limbs.push(carry.strict_rem(LIMB));
+            carry = carry.strict_div(LIMB);
         }
     }
-    let mut out = limbs.last().expect("non-empty").to_string();
-    for limb in limbs.iter().rev().skip(1) {
-        out.push_str(&format!("{limb:09}"));
+    let (most, rest) = limbs.split_last()?;
+    let mut out = most.to_string();
+    for limb in rest.iter().rev() {
+        write!(out, "{limb:09}").unwrap_or_default();
     }
     if negative && out != "0" {
         out.insert(0, '-');
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{loads, parse_int};
 
     #[test]
     fn parses_a_simple_document() {
@@ -974,12 +1077,12 @@ mod tests {
 
     #[test]
     fn big_and_prefixed_ints() {
-        assert_eq!(parse_int("0xdead_beef"), "3735928559");
-        assert_eq!(parse_int("-0"), "0");
-        assert_eq!(parse_int("+1_000"), "1000");
+        assert_eq!(parse_int("0xdead_beef").as_deref(), Some("3735928559"));
+        assert_eq!(parse_int("-0").as_deref(), Some("0"));
+        assert_eq!(parse_int("+1_000").as_deref(), Some("1000"));
         assert_eq!(
-            parse_int("99999999999999999999999"),
-            "99999999999999999999999"
+            parse_int("99999999999999999999999").as_deref(),
+            Some("99999999999999999999999")
         );
     }
 }

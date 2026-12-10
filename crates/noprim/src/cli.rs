@@ -7,20 +7,31 @@
 //! the Python CLI byte for byte.
 pub mod completion;
 pub mod env;
-pub mod py;
+pub mod python;
 pub mod rich;
 
-use crate::baseline::{self, BaselineLayout, Failure};
-use crate::model::{Baseline, CheckReport};
+use crate::baseline::{self, Failure, Layout as BaselineLayout};
+use crate::check::run as check_paths;
+use crate::model::{Baseline, BaselineOutcome, CheckReport};
+use crate::parse::configure_warnings;
+use crate::paths::pure_path;
 use crate::render::{
-    self, Duration, GroupAxes, GroupAxis, OutputFormat, RenderOptions, Rendered, RunOutcome,
+    self, Duration, GroupAxes, GroupAxis, Options as RenderOptions, OutputFormat, Rendered,
+    RunOutcome,
 };
-use crate::settings::{LoadedSettings, Settings};
+use crate::settings::{LoadedSettings, Settings, load_settings};
+use core::fmt::Write as _;
+use core::mem::take;
 use env::Environment;
 use rich::{Column, Panel, Renderable, Style, Table, Text};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::env::{current_dir, var_os};
 use std::ffi::OsString;
+use std::fs::metadata;
+use std::io::{Error as IoError, ErrorKind as IoErrorKind, Write as _, stderr, stdout};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::time::Instant;
 
 const GROUP_HELP: &str = "Find function parameters annotated with primitive types.";
 
@@ -28,45 +39,51 @@ const GROUP_HELP: &str = "Find function parameters annotated with primitive type
 pub type Field = (&'static str, &'static str, bool);
 
 /// `Settings::fields`, consulted only when help is rendered.
-pub type Fields<'f> = &'f dyn Fn() -> Vec<Field>;
+pub type Fields = dyn Fn() -> Vec<Field>;
 
 /// What a run printed and how it exits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Output {
+    /// Everything printed to stdout.
     pub stdout: String,
+    /// Everything printed to stderr.
     pub stderr: String,
+    /// The exit code.
     pub code: i32,
 }
 
-/// Runs the CLI and returns the exit code.
-pub fn run(args: Vec<OsString>) -> i32 {
+/// Runs the CLI, flushing everything it printed, and returns the exit code.
+#[must_use]
+pub fn run(os_args: Vec<OsString>) -> ExitCode {
     // The interpreter applies PYTHONWARNINGS at startup, complaining about bad options
     // before anything else runs.
-    let pythonwarnings =
-        std::env::var_os("PYTHONWARNINGS").map(|v| v.to_string_lossy().into_owned());
-    for complaint in crate::parse::configure_warnings(pythonwarnings.as_deref()) {
-        eprintln!("{complaint}");
+    let pythonwarnings = var_os("PYTHONWARNINGS").map(|value| value.to_string_lossy().into_owned());
+    for complaint in configure_warnings(pythonwarnings.as_deref()) {
+        // Unbuffered, like the interpreter's own warning output; a stderr that cannot
+        // be written to is reported by the final write below.
+        let _unwritten: Result<(), IoError> = writeln!(stderr(), "{complaint}");
     }
     let env = Environment::from_process();
-    let args: Vec<String> = args
+    let args: Vec<String> = os_args
         .into_iter()
-        .map(|a| a.to_string_lossy().into_owned())
+        .map(|arg| arg.to_string_lossy().into_owned())
         .collect();
     let output = match invoke(&args, &env, &Settings::fields) {
         Flow::Exit(output) => output,
         Flow::Check(call) => execute(&call, &env),
     };
-    use std::io::Write;
-    let stdout = std::io::stdout()
+    let output_written = stdout()
         .write_all(output.stdout.as_bytes())
-        .and_then(|_| std::io::stdout().flush());
-    let stderr = std::io::stderr()
+        .and_then(|()| stdout().flush());
+    let errors_written = stderr()
         .write_all(output.stderr.as_bytes())
-        .and_then(|_| std::io::stderr().flush());
-    match (stdout, stderr) {
-        (Err(e), _) | (_, Err(e)) if e.kind() == std::io::ErrorKind::BrokenPipe => 1,
+        .and_then(|()| stderr().flush());
+    let code = match (output_written, errors_written) {
+        (Err(error), _) | (_, Err(error)) if error.kind() == IoErrorKind::BrokenPipe => 1_i32,
         _ => output.code,
-    }
+    };
+    // Every code the CLI produces is 0, 1 or 2, so none is out of range.
+    u8::try_from(code).map_or(ExitCode::FAILURE, ExitCode::from)
 }
 
 // ------------------------------------------------------------------------ parameters
@@ -258,7 +275,7 @@ impl Ctx {
         }
     }
 
-    fn usage_pieces(&self) -> &'static str {
+    const fn usage_pieces(&self) -> &'static str {
         match self.command {
             Command::Group => "[OPTIONS] COMMAND [ARGS]...",
             Command::Check => "[OPTIONS] [paths]...",
@@ -270,18 +287,18 @@ impl Ctx {
         let width = env.usage_width();
         let prefix = format!("Usage: {} ", self.command_path());
         let prefix_len = prefix.chars().count();
-        if width >= prefix_len + 20 {
-            py::wrap_text(self.usage_pieces(), width, &prefix, &" ".repeat(prefix_len))
+        if width >= prefix_len.strict_add(20) {
+            python::wrap_text(self.usage_pieces(), width, &prefix, &" ".repeat(prefix_len))
         } else {
             let indent = " ".repeat(7 + 4);
             format!(
                 "{prefix}\n{}",
-                py::wrap_text(self.usage_pieces(), width, &indent, &indent)
+                python::wrap_text(self.usage_pieces(), width, &indent, &indent)
             )
         }
     }
 
-    fn options(&self) -> &'static [Opt] {
+    const fn options(&self) -> &'static [Opt] {
         match self.command {
             Command::Group => &GROUP_OPTIONS,
             Command::Check => &CHECK_OPTIONS,
@@ -307,16 +324,16 @@ struct UsageError {
 }
 
 impl UsageError {
-    fn new(message: String, ctx: Option<&Ctx>) -> UsageError {
-        UsageError {
+    fn new(message: String, ctx: Option<&Ctx>) -> Self {
+        Self {
             message,
             kind: ErrorKind::Usage,
             ctx: ctx.cloned(),
         }
     }
 
-    fn bad_parameter(message: String, hint: Option<String>, ctx: &Ctx) -> UsageError {
-        UsageError {
+    fn bad_parameter(message: String, hint: Option<String>, ctx: &Ctx) -> Self {
+        Self {
             message,
             kind: ErrorKind::BadParameter(hint),
             ctx: Some(ctx.clone()),
@@ -406,11 +423,14 @@ struct State {
 
 impl State {
     fn get(&self, dest: &str) -> Option<&Parsed> {
-        self.values.iter().find(|(d, _)| *d == dest).map(|(_, v)| v)
+        self.values
+            .iter()
+            .find(|(name, _)| *name == dest)
+            .map(|(_, parsed)| parsed)
     }
 
     fn set(&mut self, dest: &'static str, value: Parsed) {
-        match self.values.iter_mut().find(|(d, _)| *d == dest) {
+        match self.values.iter_mut().find(|(name, _)| *name == dest) {
             Some(slot) => slot.1 = value,
             None => self.values.push((dest, value)),
         }
@@ -418,7 +438,7 @@ impl State {
     }
 
     fn append(&mut self, dest: &'static str, value: String) {
-        match self.values.iter_mut().find(|(d, _)| *d == dest) {
+        match self.values.iter_mut().find(|(name, _)| *name == dest) {
             Some((_, Parsed::Values(values))) => values.push(value),
             _ => self.values.push((dest, Parsed::Values(vec![value]))),
         }
@@ -428,18 +448,21 @@ impl State {
 
 /// `_split_opt`: (prefix, rest).
 fn split_opt(opt: &str) -> (&str, &str) {
-    let Some(first) = opt.chars().next() else {
+    let mut chars = opt.chars();
+    let Some(first) = chars.next() else {
         return ("", opt);
     };
     if first.is_alphanumeric() {
         return ("", opt);
     }
     let width = first.len_utf8();
-    if opt[width..].starts_with(first) {
-        (&opt[..2 * width], &opt[2 * width..])
+    let prefix_len = if chars.as_str().starts_with(first) {
+        width.strict_mul(2)
     } else {
-        (&opt[..width], &opt[width..])
-    }
+        width
+    };
+    // Both candidate lengths end on a character boundary.
+    opt.split_at_checked(prefix_len).unwrap_or(("", opt))
 }
 
 fn is_short(opt: &str) -> bool {
@@ -455,14 +478,14 @@ struct Registered {
     constant: bool,
 }
 
-struct Parser<'c> {
-    ctx: &'c Ctx,
+struct Parser<'ctx> {
+    ctx: &'ctx Ctx,
     names: Vec<Registered>,
     interspersed: bool,
 }
 
-impl<'c> Parser<'c> {
-    fn new(ctx: &'c Ctx) -> Parser<'c> {
+impl<'ctx> Parser<'ctx> {
+    fn new(ctx: &'ctx Ctx) -> Self {
         let mut names = Vec::new();
         for opt in ctx.options() {
             for name in opt.opts {
@@ -490,13 +513,13 @@ impl<'c> Parser<'c> {
     fn long(&self, name: &str) -> Option<&Registered> {
         self.names
             .iter()
-            .find(|r| !is_short(r.name) && r.name == name)
+            .find(|registered| !is_short(registered.name) && registered.name == name)
     }
 
     fn short(&self, name: &str) -> Option<&Registered> {
         self.names
             .iter()
-            .find(|r| is_short(r.name) && r.name == name)
+            .find(|registered| is_short(registered.name) && registered.name == name)
     }
 
     fn parse(&self, args: &[String]) -> Result<State, UsageError> {
@@ -507,12 +530,12 @@ impl<'c> Parser<'c> {
     /// resolution reads that list afterwards, so the consumption is observable.
     fn parse_in_place(&self, args: &mut Vec<String>) -> Result<State, UsageError> {
         let mut state = State {
-            rargs: std::mem::take(args),
+            rargs: take(args),
             ..State::default()
         };
         let result = self.process_args(&mut state);
         args.clone_from(&state.rargs);
-        result.map(|_| state)
+        result.map(|()| state)
     }
 
     fn process_args(&self, state: &mut State) -> Result<(), UsageError> {
@@ -532,9 +555,9 @@ impl<'c> Parser<'c> {
         Ok(())
     }
 
-    fn process(&self, registered: &Registered, value: Option<String>, state: &mut State) {
+    fn process(registered: &Registered, given: Option<String>, state: &mut State) {
         let opt = registered.opt;
-        match (opt.kind, value) {
+        match (opt.kind, given) {
             (Kind::Flag, _) => state.set(opt.dest, Parsed::Flag(registered.constant)),
             (Kind::Strings, Some(value)) => state.append(opt.dest, value),
             (_, Some(value)) => state.set(opt.dest, Parsed::Value(value)),
@@ -545,7 +568,7 @@ impl<'c> Parser<'c> {
     fn value_from_state(name: &str, state: &mut State) -> Result<String, UsageError> {
         if state.rargs.is_empty() {
             return Err(UsageError::new(
-                format!("Option {} requires an argument.", py::repr(name)),
+                format!("Option {} requires an argument.", python::repr(name)),
                 None,
             ));
         }
@@ -562,10 +585,10 @@ impl<'c> Parser<'c> {
             let candidates: Vec<String> = self
                 .names
                 .iter()
-                .filter(|r| !is_short(r.name))
-                .map(|r| r.name.to_string())
+                .filter(|registered| !is_short(registered.name))
+                .map(|registered| registered.name.to_owned())
                 .collect();
-            let possibilities = py::get_close_matches(opt, &candidates);
+            let possibilities = python::get_close_matches(opt, &candidates);
             return Err(UsageError {
                 message: format!("No such option: {opt}"),
                 kind: ErrorKind::NoSuchOption(possibilities),
@@ -573,27 +596,32 @@ impl<'c> Parser<'c> {
             });
         };
         let value = if registered.opt.kind != Kind::Flag {
-            if let Some(explicit) = explicit {
-                state.rargs.insert(0, explicit);
+            if let Some(attached) = explicit {
+                state.rargs.insert(0, attached);
             }
             Some(Self::value_from_state(opt, state)?)
         } else if explicit.is_some() {
             return Err(UsageError::new(
-                format!("Option {} does not take a value.", py::repr(opt)),
+                format!("Option {} does not take a value.", python::repr(opt)),
                 None,
             ));
         } else {
             None
         };
-        self.process(registered, value, state);
+        Self::process(registered, value, state);
         Ok(())
     }
 
     fn match_short(&self, arg: &str, state: &mut State) -> Result<(), UsageError> {
-        let chars: Vec<char> = arg.chars().collect();
-        let prefix = chars[0];
-        for (index, ch) in chars.iter().enumerate().skip(1) {
-            let opt = format!("{prefix}{ch}");
+        let mut remaining = arg.chars();
+        let Some(prefix) = remaining.next() else {
+            return Ok(());
+        };
+        loop {
+            let Some(letter) = remaining.next() else {
+                return Ok(());
+            };
+            let opt = format!("{prefix}{letter}");
             let Some(registered) = self.short(&opt) else {
                 return Err(UsageError {
                     message: format!("No such option: {opt}"),
@@ -601,27 +629,27 @@ impl<'c> Parser<'c> {
                     ctx: Some(self.ctx.clone()),
                 });
             };
-            if registered.opt.kind != Kind::Flag {
-                let rest: String = chars[index + 1..].iter().collect();
-                let stop = !rest.is_empty();
-                if stop {
-                    state.rargs.insert(0, rest);
-                }
-                let value = Self::value_from_state(&opt, state)?;
-                self.process(registered, Some(value), state);
-                if stop {
-                    break;
-                }
-            } else {
-                self.process(registered, None, state);
+            if registered.opt.kind == Kind::Flag {
+                Self::process(registered, None, state);
+                continue;
+            }
+            // The rest of the word is this option's value.
+            let attached = remaining.as_str();
+            let stop = !attached.is_empty();
+            if stop {
+                state.rargs.insert(0, attached.to_owned());
+            }
+            let value = Self::value_from_state(&opt, state)?;
+            Self::process(registered, Some(value), state);
+            if stop {
+                return Ok(());
             }
         }
-        Ok(())
     }
 
     fn process_opts(&self, arg: &str, state: &mut State) -> Result<(), UsageError> {
         let (long_opt, explicit) = match arg.split_once('=') {
-            Some((opt, value)) => (opt, Some(value.to_string())),
+            Some((opt, value)) => (opt, Some(value.to_owned())),
             None => (arg, None),
         };
         match self.match_long(long_opt, explicit, state) {
@@ -639,7 +667,7 @@ impl<'c> Parser<'c> {
 
 // ------------------------------------------------------------------------ help
 
-fn option_help(opt: &Opt, fields: Fields) -> String {
+fn option_help(opt: &Opt, fields: &Fields) -> String {
     if opt.from_settings {
         let (_, description, repeatable) = fields()
             .into_iter()
@@ -648,14 +676,14 @@ fn option_help(opt: &Opt, fields: Fields) -> String {
         if repeatable {
             return format!("{description} Repeatable.");
         }
-        return description.to_string();
+        return description.to_owned();
     }
-    opt.help.unwrap_or("").to_string()
+    opt.help.unwrap_or("").to_owned()
 }
 
 /// `_make_rich_text(text=..., markup_mode="rich")`.
 fn rich_text(text: &str, style: Option<Style>) -> Text {
-    rich::option_highlighter(&rich::from_markup(&py::cleandoc(text), style))
+    rich::option_highlighter(&rich::from_markup(&python::cleandoc(text), style))
 }
 
 /// `_get_parameter_help`.
@@ -664,11 +692,11 @@ fn parameter_help(help: &str, default: Option<&str>) -> Renderable {
     if !help.is_empty() {
         let paragraphs: Vec<String> = help
             .split("\n\n")
-            .map(|p| {
-                if p.starts_with('\u{8}') {
-                    format!("{}\n", p.trim_matches(['\u{8}', '\n']))
+            .map(|paragraph| {
+                if paragraph.starts_with('\u{8}') {
+                    format!("{}\n", paragraph.trim_matches(['\u{8}', '\n']))
                 } else {
-                    p.replace('\n', " ").trim().to_string()
+                    paragraph.replace('\n', " ").trim().to_owned()
                 }
             })
             .collect();
@@ -677,9 +705,9 @@ fn parameter_help(help: &str, default: Option<&str>) -> Renderable {
             None,
         )));
     }
-    if let Some(default) = default {
+    if let Some(shown) = default {
         items.push(Renderable::Text(Text::new(
-            &format!("[default: {default}]"),
+            &format!("[default: {shown}]"),
             rich::get_style("dim"),
         )));
     }
@@ -698,34 +726,34 @@ fn options_panel(name: &str, rows: Vec<Vec<Renderable>>) -> Renderable {
     })
 }
 
-fn option_row(opt: &Opt, fields: Fields) -> Vec<Renderable> {
+fn option_row(opt: &Opt, fields: &Fields) -> Vec<Renderable> {
     let long: Vec<&str> = opt
         .opts
         .iter()
         .copied()
-        .filter(|o| o.contains("--"))
+        .filter(|name| name.contains("--"))
         .collect();
     let short: Vec<&str> = opt
         .opts
         .iter()
         .copied()
-        .filter(|o| !o.contains("--"))
+        .filter(|name| !name.contains("--"))
         .collect();
     let negative: Vec<&str> = opt
         .secondary
         .iter()
         .copied()
-        .filter(|o| o.contains("--"))
+        .filter(|name| name.contains("--"))
         .collect();
     let negative_short: Vec<&str> = opt
         .secondary
         .iter()
         .copied()
-        .filter(|o| !o.contains("--"))
+        .filter(|name| !name.contains("--"))
         .collect();
     let metavar = match opt.kind {
-        Kind::Strings => "<str>".to_string(),
-        Kind::Path => "<path>".to_string(),
+        Kind::Strings => "<str>".to_owned(),
+        Kind::Path => "<path>".to_owned(),
         Kind::Choice(choices) => format!("<{}>", choices.join("|")),
         Kind::Flag => String::new(),
     };
@@ -749,9 +777,13 @@ fn option_row(opt: &Opt, fields: Fields) -> Vec<Renderable> {
 }
 
 /// `--help`: the help page and click's extra blank `echo`, exit 0.
-fn help_flow(ctx: &Ctx, env: &Environment, fields: Fields) -> Flow {
+fn help_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     if env.use_rich() {
-        exit(help_output(ctx, env, fields) + "\n", String::new(), 0)
+        exit(
+            format!("{}\n", help_output(ctx, env, fields)),
+            String::new(),
+            0,
+        )
     } else {
         exit(
             echo(env, &plain_help(ctx, env, fields), false),
@@ -763,7 +795,7 @@ fn help_flow(ctx: &Ctx, env: &Environment, fields: Fields) -> Flow {
 
 /// `no_args_is_help`: rich prints the page while the error is built; plain click
 /// echoes it to stderr. Either way, exit 2.
-fn no_args_flow(ctx: &Ctx, env: &Environment, fields: Fields) -> Flow {
+fn no_args_flow(ctx: &Ctx, env: &Environment, fields: &Fields) -> Flow {
     if env.use_rich() {
         exit(help_output(ctx, env, fields), String::new(), 2)
     } else {
@@ -778,7 +810,7 @@ fn no_args_flow(ctx: &Ctx, env: &Environment, fields: Fields) -> Flow {
 /// click's `join_options`: shortest prefix first.
 fn join_options(opts: &[&str]) -> String {
     let mut sorted: Vec<&str> = opts.to_vec();
-    sorted.sort_by_key(|o| split_opt(o).0.chars().count());
+    sorted.sort_by_key(|name| split_opt(name).0.chars().count());
     sorted.join(", ")
 }
 
@@ -787,68 +819,70 @@ fn write_dl(rows: &[(String, String)], width: usize, indent: usize) -> String {
     let mut out = String::new();
     let first_width = rows
         .iter()
-        .map(|(f, _)| f.chars().count())
+        .map(|(term, _)| term.chars().count())
         .max()
         .unwrap_or(0);
-    let first_col = first_width.min(30) + 2;
+    let first_col = first_width.min(30).strict_add(2);
+    let margin = " ".repeat(first_col.strict_add(indent));
+    // `max(width - first_col - 2, 10)`.
+    let text_width = width.saturating_sub(first_col).saturating_sub(2).max(10);
     for (first, second) in rows {
-        out.push_str(&format!("{}{first}", " ".repeat(indent)));
+        write!(out, "{}{first}", " ".repeat(indent)).unwrap_or_default();
         if second.is_empty() {
             out.push('\n');
             continue;
         }
-        if first.chars().count() <= first_col - 2 {
-            out.push_str(&" ".repeat(first_col - first.chars().count()));
+        let first_len = first.chars().count();
+        if first_len <= first_col.strict_sub(2) {
+            out.push_str(&" ".repeat(first_col.strict_sub(first_len)));
         } else {
             out.push('\n');
-            out.push_str(&" ".repeat(first_col + indent));
+            out.push_str(&margin);
         }
-        let text_width = (width as isize - first_col as isize - 2).max(10) as usize;
-        let wrapped = py::wrap_paragraphs(second, text_width, "", "");
+        let wrapped = python::wrap_paragraphs(second, text_width, "", "");
         let mut lines = wrapped.lines();
-        match lines.next() {
-            Some(line) => {
-                out.push_str(&format!("{line}\n"));
-                for line in lines {
-                    out.push_str(&format!("{}{line}\n", " ".repeat(first_col + indent)));
-                }
-            }
-            None => out.push('\n'),
+        // No lines at all still ends the row.
+        writeln!(out, "{}", lines.next().unwrap_or("")).unwrap_or_default();
+        for line in lines {
+            writeln!(out, "{margin}{line}").unwrap_or_default();
         }
     }
     out
 }
 
+/// One `HelpFormatter.section` of `write_dl` rows, two spaces in.
+fn write_section(out: &mut String, name: &str, rows: &[(String, String)], width: usize) {
+    write!(out, "\n{name}:\n").unwrap_or_default();
+    out.push_str(&write_dl(rows, width, 2));
+}
+
 /// click's `Command.get_help` as Typer formats it with rich disabled.
-fn plain_help(ctx: &Ctx, env: &Environment, fields: Fields) -> String {
+fn plain_help(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     let width = env.usage_width();
     let mut out = format!("{}\n", ctx.usage(env));
     if ctx.command == Command::Group {
         out.push('\n');
-        out.push_str(&py::wrap_paragraphs(
-            &py::cleandoc(GROUP_HELP),
+        out.push_str(&python::wrap_paragraphs(
+            &python::cleandoc(GROUP_HELP),
             width,
             "  ",
             "  ",
         ));
         out.push('\n');
     }
-    let section = |out: &mut String, name: &str, rows: Vec<(String, String)>| {
-        out.push_str(&format!("\n{name}:\n"));
-        out.push_str(&write_dl(&rows, width, 2));
-    };
     if ctx.command == Command::Check {
-        section(
+        write_section(
             &mut out,
             "Arguments",
-            vec![("paths...".into(), PATHS_HELP.into())],
+            &[("paths...".into(), PATHS_HELP.into())],
+            width,
         );
     }
-    let rows = ctx
+    let rows: Vec<(String, String)> = ctx
         .options()
         .iter()
         .map(|opt| {
-            let write = |names: &[&str]| {
+            let spell = |names: &[&str]| {
                 let joined = join_options(names);
                 match opt.kind {
                     Kind::Flag => joined,
@@ -857,9 +891,9 @@ fn plain_help(ctx: &Ctx, env: &Environment, fields: Fields) -> String {
                     Kind::Choice(choices) => format!("{joined} <{}>", choices.join("|")),
                 }
             };
-            let mut names = write(opt.opts);
+            let mut names = spell(opt.opts);
             if !opt.secondary.is_empty() {
-                names = format!("{names} / {}", write(opt.secondary));
+                names = format!("{names} / {}", spell(opt.secondary));
             }
             let mut help = option_help(opt, fields);
             if let Some(default) = opt.default_help {
@@ -868,15 +902,20 @@ fn plain_help(ctx: &Ctx, env: &Environment, fields: Fields) -> String {
             (names, help)
         })
         .collect();
-    section(&mut out, "Options", rows);
+    write_section(&mut out, "Options", &rows, width);
     if ctx.command == Command::Group {
-        section(&mut out, "Commands", vec![("check".into(), String::new())]);
+        write_section(
+            &mut out,
+            "Commands",
+            &[("check".into(), String::new())],
+            width,
+        );
     }
-    out.trim_end_matches('\n').to_string()
+    out.trim_end_matches('\n').to_owned()
 }
 
 /// `rich_utils.rich_format_help`, printed to stdout.
-fn help_output(ctx: &Ctx, env: &Environment, fields: Fields) -> String {
+fn help_output(ctx: &Ctx, env: &Environment, fields: &Fields) -> String {
     let console = env.rich_console(false);
     let mut out = String::new();
     let usage = rich::option_highlighter(&Text::new(&ctx.usage(env), None));
@@ -895,76 +934,101 @@ fn help_output(ctx: &Ctx, env: &Environment, fields: Fields) -> String {
         ));
     }
     if ctx.command == Command::Check {
-        let mut types = Text::new("", rich::get_style("bold yellow"));
-        types.overflow = Some(rich::Overflow::Fold);
-        types.append_str("<path>", None);
-        let row = vec![
-            Renderable::Text(Text::new("", None)),
-            Renderable::Text(rich::option_highlighter(&Text::new("paths", None))),
-            Renderable::Text(Text::new("", None)),
-            Renderable::Text(Text::new("", None)),
-            Renderable::Text(rich::types_highlighter(&types)),
-            parameter_help(PATHS_HELP, None),
-        ];
-        out.push_str(&console.print(&options_panel("Arguments", vec![row]), None));
+        out.push_str(&console.print(&arguments_panel(), None));
     }
     let rows = ctx
         .options()
         .iter()
-        .map(|o| option_row(o, fields))
+        .map(|opt| option_row(opt, fields))
         .collect();
     out.push_str(&console.print(&options_panel("Options", rows), None));
     if ctx.command == Command::Group {
-        let mut table = Table::new(true);
-        table.columns.push(Column {
-            width: Some(5),
-            no_wrap: true,
-            style: rich::get_style("bold cyan"),
-            ..Column::new()
-        });
-        table.columns.push(Column {
-            ratio: Some(10),
-            ..Column::new()
-        });
-        table.add_row(vec![
-            Some(Renderable::Text(Text::new("check", None))),
-            Some(Renderable::Text(rich_text("", None))),
-        ]);
-        let panel = Panel {
-            renderable: Box::new(Renderable::Table(table)),
-            title: "Commands".into(),
-            border_style: rich::get_style("dim"),
-        };
-        out.push_str(&console.print(&Renderable::Panel(panel), None));
+        out.push_str(&console.print(&commands_panel(), None));
     }
     out
+}
+
+/// The `Arguments` panel of `check --help`: the one `paths` argument.
+fn arguments_panel() -> Renderable {
+    let mut types = Text::new("", rich::get_style("bold yellow"));
+    types.overflow = Some(rich::Overflow::Fold);
+    types.append_str("<path>", None);
+    let row = vec![
+        Renderable::Text(Text::new("", None)),
+        Renderable::Text(rich::option_highlighter(&Text::new("paths", None))),
+        Renderable::Text(Text::new("", None)),
+        Renderable::Text(Text::new("", None)),
+        Renderable::Text(rich::types_highlighter(&types)),
+        parameter_help(PATHS_HELP, None),
+    ];
+    options_panel("Arguments", vec![row])
+}
+
+/// The `Commands` panel of the group's help: the one `check` command.
+fn commands_panel() -> Renderable {
+    let mut table = Table::new(true);
+    table.columns.push(Column {
+        width: Some(5),
+        no_wrap: true,
+        style: rich::get_style("bold cyan"),
+        ..Column::new()
+    });
+    table.columns.push(Column {
+        ratio: Some(10),
+        ..Column::new()
+    });
+    table.add_row(vec![
+        Some(Renderable::Text(Text::new("check", None))),
+        Some(Renderable::Text(rich_text("", None))),
+    ]);
+    Renderable::Panel(Panel {
+        renderable: Box::new(Renderable::Table(table)),
+        title: "Commands".into(),
+        border_style: rich::get_style("dim"),
+    })
 }
 
 // ------------------------------------------------------------------------ invocation
 
 /// The `check` callback's arguments, converted and ready to run.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "the check command's parameter list: --write-baseline, --quiet and --statistics are independent flags"
+)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CheckCall {
+    /// The program name, for messages.
     pub prog: String,
+    /// The `paths` argument, if any were given.
     pub paths: Option<Vec<String>>,
     /// Config flags by settings field name, in parameter order; only those given.
     pub overrides: Vec<(&'static str, Value)>,
+    /// `--baseline`.
     pub baseline: Option<String>,
+    /// `--baseline-layout`.
     pub baseline_layout: Option<BaselineLayout>,
+    /// `--write-baseline`.
     pub refresh: bool,
+    /// `--quiet`.
     pub quiet: bool,
+    /// `--statistics`.
     pub statistics: bool,
+    /// `--group-by`, as given.
     pub group_by: Option<Vec<String>>,
+    /// `--output-format`.
     pub output_format: Option<OutputFormat>,
 }
 
+/// Where parsing leaves a run: finished, or ready to call `check`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Flow {
+    /// The run is over: help, a usage error or a completion command.
     Exit(Output),
+    /// The `check` callback runs with these arguments.
     Check(CheckCall),
 }
 
-fn exit(stdout: String, stderr: String, code: i32) -> Flow {
+const fn exit(stdout: String, stderr: String, code: i32) -> Flow {
     Flow::Exit(Output {
         stdout,
         stderr,
@@ -991,7 +1055,7 @@ fn processing_order(
     let index = |name: &str| {
         invoked
             .iter()
-            .position(|n| *n == name)
+            .position(|invoked_name| *invoked_name == name)
             .unwrap_or(usize::MAX)
     };
     order.sort_by_key(|name| (*name != eager, index(name)));
@@ -999,22 +1063,22 @@ fn processing_order(
 }
 
 fn prog_name(args: &[String]) -> String {
-    let argv0 = args.first().map(String::as_str).unwrap_or("noprim");
-    argv0.rsplit('/').next().unwrap_or(argv0).to_string()
+    let argv0 = args.first().map_or("noprim", String::as_str);
+    argv0.rsplit('/').next().unwrap_or(argv0).to_owned()
 }
 
 /// Parses and dispatches, as Typer's `_main` does, up to the `check` callback.
-pub fn invoke(args: &[String], env: &Environment, fields: Fields) -> Flow {
+pub fn invoke(args: &[String], env: &Environment, fields: &Fields) -> Flow {
     let ctx = Ctx {
         command: Command::Group,
         prog: prog_name(args),
     };
-    let args = &args[args.len().min(1)..];
-    if args.is_empty() {
+    let command_args = args.get(1..).unwrap_or_default();
+    if command_args.is_empty() {
         // NoArgsIsHelpError: the help prints while the error is built, then exit 2.
         return no_args_flow(&ctx, env, fields);
     }
-    match group(&ctx, args, env, fields) {
+    match group(&ctx, command_args, env, fields) {
         Ok(flow) => flow,
         Err(error) => Flow::Exit(error.output(env)),
     }
@@ -1024,7 +1088,7 @@ fn group(
     ctx: &Ctx,
     args: &[String],
     env: &Environment,
-    fields: Fields,
+    fields: &Fields,
 ) -> Result<Flow, UsageError> {
     let state = Parser::new(ctx).parse(args)?;
     if let Some(flow) = group_options(ctx, &state, env, fields) {
@@ -1040,7 +1104,7 @@ fn group(
             "" => None,
             // `self.parse_args(ctx, args)`: options again, callbacks included.
             _ => match Parser::new(ctx).parse_in_place(&mut remaining) {
-                Ok(state) => match group_options(ctx, &state, env, fields) {
+                Ok(reparsed) => match group_options(ctx, &reparsed, env, fields) {
                     Some(flow) => return Ok(flow),
                     None => None,
                 },
@@ -1048,14 +1112,17 @@ fn group(
             },
         }
         .unwrap_or_else(|| {
-            UsageError::new(format!("No such command {}.", py::repr(name)), Some(ctx))
+            UsageError::new(
+                format!("No such command {}.", python::repr(name)),
+                Some(ctx),
+            )
         });
-        let matches = match remaining.first() {
-            Some(typo) => py::get_close_matches(typo, &["check".to_string()]),
-            None => Vec::new(),
-        };
+        let matches = remaining.first().map_or_else(Vec::new, |typo| {
+            python::get_close_matches(typo, &["check".to_owned()])
+        });
         if !matches.is_empty() {
-            let suggestions: Vec<String> = matches.iter().map(|m| py::repr(m)).collect();
+            let suggestions: Vec<String> =
+                matches.iter().map(|found| python::repr(found)).collect();
             error.message = format!(
                 "{}. Did you mean {}?",
                 error.message.trim_end_matches('.'),
@@ -1068,10 +1135,10 @@ fn group(
         command: Command::Check,
         prog: ctx.prog.clone(),
     };
-    check(&check_ctx, &rest[1..], env, fields)
+    check(&check_ctx, rest.get(1..).unwrap_or_default(), env, fields)
 }
 
-fn group_options(ctx: &Ctx, state: &State, env: &Environment, fields: Fields) -> Option<Flow> {
+fn group_options(ctx: &Ctx, state: &State, env: &Environment, fields: &Fields) -> Option<Flow> {
     let declared = ["install_completion", "show_completion", "help"];
     for name in processing_order(&declared, &state.order, "help") {
         if state.get(name) != Some(&Parsed::Flag(true)) {
@@ -1081,7 +1148,7 @@ fn group_options(ctx: &Ctx, state: &State, env: &Environment, fields: Fields) ->
             "help" => return Some(help_flow(ctx, env, fields)),
             "show_completion" => {
                 let shell = completion::detect_shell(env.get("SHELL")).unwrap_or_default();
-                return Some(match completion::completion_script(&ctx.prog, &shell) {
+                return Some(match completion::script(&ctx.prog, &shell) {
                     Ok(script) => exit(echo(env, &script, false), String::new(), 0),
                     Err(message) => exit(String::new(), echo(env, &message, true), 1),
                 });
@@ -1089,18 +1156,18 @@ fn group_options(ctx: &Ctx, state: &State, env: &Environment, fields: Fields) ->
             _ => {
                 let shell = completion::detect_shell(env.get("SHELL"));
                 return Some(match completion::install(&ctx.prog, shell) {
-                    Ok(Ok((shell, path))) => {
+                    Ok(Ok((installed_shell, path))) => {
                         let installed = format!(
-                            "\x1b[32m{shell} completion installed in {}\x1b[0m",
+                            "\x1b[32m{installed_shell} completion installed in {}\x1b[0m",
                             path.display()
                         );
-                        let stdout = echo(env, &installed, false)
-                            + &echo(
-                                env,
-                                "Completion will take effect once you restart the terminal",
-                                false,
-                            );
-                        exit(stdout, String::new(), 0)
+                        let restart = "Completion will take effect once you restart the terminal";
+                        let printed = format!(
+                            "{}{}",
+                            echo(env, &installed, false),
+                            echo(env, restart, false)
+                        );
+                        exit(printed, String::new(), 0)
                     }
                     Ok(Err(message)) => exit(echo(env, &message, false), String::new(), 1),
                     Err(error) => exit(
@@ -1119,16 +1186,16 @@ fn check(
     ctx: &Ctx,
     args: &[String],
     env: &Environment,
-    fields: Fields,
+    fields: &Fields,
 ) -> Result<Flow, UsageError> {
     let mut state = Parser::new(ctx).parse(args)?;
-    let positional: Vec<String> = std::mem::take(&mut state.largs)
+    let positional: Vec<String> = take(&mut state.largs)
         .into_iter()
-        .chain(std::mem::take(&mut state.rargs))
+        .chain(take(&mut state.rargs))
         .collect();
     state.order.push("paths");
     let mut declared: Vec<&'static str> = vec!["paths"];
-    declared.extend(CHECK_OPTIONS.iter().map(|o| o.dest));
+    declared.extend(CHECK_OPTIONS.iter().map(|opt| opt.dest));
     let mut call = CheckCall {
         prog: ctx.prog.clone(),
         ..CheckCall::default()
@@ -1147,74 +1214,96 @@ fn check(
             call.paths = (!positional.is_empty()).then(|| positional.clone());
             continue;
         }
-        let opt = CHECK_OPTIONS.iter().find(|o| o.dest == name).unwrap();
-        let hint = opt
-            .opts
-            .iter()
-            .map(|o| format!("'{o}'"))
-            .collect::<Vec<_>>()
-            .join(" / ");
-        let value = state.get(name).cloned();
-        match (opt.kind, value) {
-            (_, None) => {}
-            (Kind::Choice(choices), Some(Parsed::Value(value))) => {
-                if !choices.contains(&value.as_str()) {
-                    let expected: Vec<String> = choices.iter().map(|c| py::repr(c)).collect();
-                    let message = format!(
-                        "{} is not one of {}.",
-                        py::repr(&value),
-                        expected.join(", ")
-                    );
-                    return Err(UsageError::bad_parameter(message, Some(hint), ctx));
-                }
-                match name {
-                    "preset" => call.overrides.push((name, Value::from(value))),
-                    "baseline_layout" => {
-                        call.baseline_layout = Some(if value == "split" {
-                            BaselineLayout::Split
-                        } else {
-                            BaselineLayout::Single
-                        })
-                    }
-                    _ => {
-                        call.output_format =
-                            OutputFormat::ALL.into_iter().find(|f| f.as_str() == value)
-                    }
-                }
-            }
-            (Kind::Path, Some(Parsed::Value(value))) => {
-                convert_path(&value, &hint, ctx)?;
-                call.baseline = Some(value);
-            }
-            (Kind::Strings, Some(Parsed::Values(values))) => {
-                if name == "group_by" {
-                    call.group_by = Some(values);
-                } else {
-                    call.overrides.push((name, Value::from(values)));
-                }
-            }
-            (Kind::Flag, Some(Parsed::Flag(flag))) => match name {
-                "refresh" => call.refresh = flag,
-                "quiet" => call.quiet = flag,
-                "statistics" => call.statistics = flag,
-                _ => call.overrides.push((name, Value::from(flag))),
-            },
-            _ => {}
+        // Every other declared name is a check option.
+        let Some(opt) = CHECK_OPTIONS.iter().find(|opt| opt.dest == name) else {
+            continue;
+        };
+        if let Some(parsed) = state.get(name).cloned() {
+            convert_option(&mut call, opt, parsed, ctx)?;
         }
     }
     // Overrides go in parameter order, whatever order they were processed in.
     call.overrides
-        .sort_by_key(|(name, _)| CHECK_OPTIONS.iter().position(|o| o.dest == *name));
+        .sort_by_key(|(name, _)| CHECK_OPTIONS.iter().position(|opt| opt.dest == *name));
     Ok(Flow::Check(call))
+}
+
+/// Converts one given option and stores it on `call`, as its click type would.
+fn convert_option(
+    call: &mut CheckCall,
+    opt: &Opt,
+    parsed: Parsed,
+    ctx: &Ctx,
+) -> Result<(), UsageError> {
+    let name = opt.dest;
+    let hint = opt
+        .opts
+        .iter()
+        .map(|spelling| format!("'{spelling}'"))
+        .collect::<Vec<_>>()
+        .join(" / ");
+    match (opt.kind, parsed) {
+        (Kind::Choice(choices), Parsed::Value(value)) => {
+            if !choices.contains(&value.as_str()) {
+                let expected: Vec<String> =
+                    choices.iter().map(|choice| python::repr(choice)).collect();
+                let message = format!(
+                    "{} is not one of {}.",
+                    python::repr(&value),
+                    expected.join(", ")
+                );
+                return Err(UsageError::bad_parameter(message, Some(hint), ctx));
+            }
+            store_choice(call, name, value);
+        }
+        (Kind::Path, Parsed::Value(value)) => {
+            convert_path(&value, &hint, ctx)?;
+            call.baseline = Some(value);
+        }
+        (Kind::Strings, Parsed::Values(values)) => {
+            if name == "group_by" {
+                call.group_by = Some(values);
+            } else {
+                call.overrides.push((name, Value::from(values)));
+            }
+        }
+        (Kind::Flag, Parsed::Flag(flag)) => match name {
+            "refresh" => call.refresh = flag,
+            "quiet" => call.quiet = flag,
+            "statistics" => call.statistics = flag,
+            _ => call.overrides.push((name, Value::from(flag))),
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Stores a valid choice: `--preset` as an override, the rest on `call` itself.
+fn store_choice(call: &mut CheckCall, name: &'static str, value: String) {
+    match name {
+        "preset" => call.overrides.push((name, Value::from(value))),
+        "baseline_layout" => {
+            call.baseline_layout = Some(if value == "split" {
+                BaselineLayout::Split
+            } else {
+                BaselineLayout::Single
+            });
+        }
+        _ => {
+            call.output_format = OutputFormat::ALL
+                .into_iter()
+                .find(|format| format.as_str() == value);
+        }
+    }
 }
 
 /// `TyperPath.convert` with `readable=True`: only an existing, unreadable path fails.
 fn convert_path(value: &str, hint: &str, ctx: &Ctx) -> Result<(), UsageError> {
-    if std::fs::metadata(value).is_ok() && !env::readable(value) {
-        let message = format!("Path {} is not readable.", py::repr(value));
+    if metadata(value).is_ok() && !env::readable(value) {
+        let message = format!("Path {} is not readable.", python::repr(value));
         return Err(UsageError::bad_parameter(
             message,
-            Some(hint.to_string()),
+            Some(hint.to_owned()),
             ctx,
         ));
     }
@@ -1244,7 +1333,7 @@ fn bad(call: &CheckCall, message: String) -> Stop {
 
 fn fail(env: &Environment, error: &Failure) -> Stop {
     let message = match error {
-        Failure::Baseline(e) => e.message.clone(),
+        Failure::Baseline(baseline_error) => baseline_error.message.clone(),
         Failure::Other(message) => message.clone(),
     };
     Stop::Output(Output {
@@ -1254,70 +1343,81 @@ fn fail(env: &Environment, error: &Failure) -> Stop {
     })
 }
 
-fn emit(env: &Environment, rendered: Rendered) -> Output {
+fn emit(env: &Environment, rendered: &Rendered) -> Output {
     Output {
         stdout: rendered
             .stdout
             .iter()
-            .map(|l| echo(env, l, false))
+            .map(|line| echo(env, line, false))
             .collect(),
-        stderr: rendered.stderr.iter().map(|l| echo(env, l, true)).collect(),
+        stderr: rendered
+            .stderr
+            .iter()
+            .map(|line| echo(env, line, true))
+            .collect(),
         code: rendered.exit_code,
     }
 }
 
 fn axes(names: &[String]) -> Result<GroupAxes, String> {
-    let mut axes = Vec::new();
+    let mut chosen = Vec::new();
     for name in names
         .iter()
-        .flat_map(|s| s.split(','))
-        .map(|n| n.trim_matches(rich::py_isspace))
-        .filter(|n| !n.is_empty())
+        .flat_map(|given| given.split(','))
+        .map(|name| name.trim_matches(rich::py_isspace))
+        .filter(|name| !name.is_empty())
     {
         let Some(axis) = GroupAxis::parse(name) else {
-            let expected: Vec<&str> = GroupAxis::ALL.iter().map(|a| a.as_str()).collect();
+            let expected: Vec<&str> = GroupAxis::ALL
+                .iter()
+                .copied()
+                .map(GroupAxis::as_str)
+                .collect();
             return Err(format!(
                 "--group-by got an unknown axis: {name}; expected one of {}",
                 expected.join(", ")
             ));
         };
-        axes.push(axis);
+        chosen.push(axis);
     }
-    if axes.is_empty() {
+    if chosen.is_empty() {
         return Err("--group-by needs at least one axis".into());
     }
-    if let Some(repeated) = axes
+    if let Some(repeated) = chosen
         .iter()
-        .find(|a| axes.iter().filter(|b| b == a).count() > 1)
+        .find(|axis| chosen.iter().filter(|other| other == axis).count() > 1)
     {
         return Err(format!(
             "--group-by got the same axis twice: {}",
             repeated.as_str()
         ));
     }
-    Ok(GroupAxes(axes))
+    Ok(GroupAxes(chosen))
 }
 
 /// The settings `check` runs with: discovered from the cwd, then the flags on top.
 fn settings(call: &CheckCall, cwd: &Path) -> Result<LoadedSettings, String> {
-    let loaded = crate::settings::load_settings(cwd).map_err(|e| e.0)?;
+    let loaded = load_settings(cwd).map_err(|error| error.0)?;
     if call.overrides.is_empty() {
         return Ok(loaded);
     }
-    let overrides: serde_json::Map<String, serde_json::Value> = call
+    let overrides: Map<String, Value> = call
         .overrides
         .iter()
-        .map(|(name, value)| ((*name).to_string(), value.clone()))
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
         .collect();
-    let settings = loaded.settings.overridden(&overrides).map_err(|e| e.0)?;
+    let settings = loaded
+        .settings
+        .overridden(&overrides)
+        .map_err(|error| error.0)?;
     Ok(LoadedSettings { settings, ..loaded })
 }
 
 /// The body of `check()` in main.py.
+#[must_use]
 pub fn execute(call: &CheckCall, env: &Environment) -> Output {
     match execute_inner(call, env) {
-        Ok(output) => output,
-        Err(Stop::Output(output)) => output,
+        Ok(output) | Err(Stop::Output(output)) => output,
         Err(Stop::Usage(error)) => error.output(env),
     }
 }
@@ -1347,7 +1447,7 @@ fn precheck(call: &CheckCall) -> Result<(), Stop> {
 
 fn execute_inner(call: &CheckCall, env: &Environment) -> Result<Output, Stop> {
     precheck(call)?;
-    let cwd = std::env::current_dir().map_err(|e| bad(call, e.to_string()))?;
+    let cwd = current_dir().map_err(|error| bad(call, error.to_string()))?;
     let settings = settings(call, &cwd).map_err(|message| bad(call, message))?;
     let group_by = match &call.group_by {
         None => GroupAxes::default_axes(),
@@ -1359,80 +1459,101 @@ fn execute_inner(call: &CheckCall, env: &Environment) -> Result<Output, Stop> {
         statistics: call.statistics,
         group_by,
     };
+    let targets: Vec<PathBuf> = call.paths.as_ref().map_or_else(
+        || vec![cwd],
+        |paths| {
+            paths
+                .iter()
+                .map(|path| pure_path(Path::new(path)))
+                .collect()
+        },
+    );
+    missing_targets(env, &targets)?;
 
-    let targets: Vec<PathBuf> = match &call.paths {
-        Some(paths) => paths
-            .iter()
-            .map(|p| crate::paths::pure_path(Path::new(p)))
-            .collect(),
-        None => vec![cwd.clone()],
+    let started = Instant::now();
+    let report =
+        check_paths(&targets, &settings).map_err(|error| fail(env, &Failure::Other(error)))?;
+    let finish = Finish {
+        elapsed: Duration(started.elapsed().as_secs_f64()),
+        options,
     };
+    finish_run(call, env, &finish, report, &targets)
+}
+
+/// Fails the run when any target does not exist, naming each.
+fn missing_targets(env: &Environment, targets: &[PathBuf]) -> Result<(), Stop> {
     let missing: Vec<&PathBuf> = targets
         .iter()
-        .filter(|p| std::fs::metadata(p).is_err())
+        .filter(|path| metadata(path).is_err())
         .collect();
-    if !missing.is_empty() {
-        let stderr = missing
-            .iter()
-            .map(|p| {
-                echo(
-                    env,
-                    &format!("error: {}: no such file or directory", p.display()),
-                    true,
-                )
-            })
-            .collect();
-        return Err(Stop::Output(Output {
-            stdout: String::new(),
-            stderr,
-            code: 2,
-        }));
+    if missing.is_empty() {
+        return Ok(());
     }
+    let stderr = missing
+        .iter()
+        .map(|path| {
+            echo(
+                env,
+                &format!("error: {}: no such file or directory", path.display()),
+                true,
+            )
+        })
+        .collect();
+    Err(Stop::Output(Output {
+        stdout: String::new(),
+        stderr,
+        code: 2,
+    }))
+}
 
-    let started = std::time::Instant::now();
-    let report = crate::check::check_paths(&targets, &settings)
-        .map_err(|e| fail(env, &Failure::Other(e)))?;
-    let elapsed = Duration(started.elapsed().as_secs_f64());
+/// How a finished run is rendered.
+struct Finish {
+    /// How long the check took.
+    elapsed: Duration,
+    /// What to print and how.
+    options: RenderOptions,
+}
 
+impl Finish {
+    /// Renders `outcome` and echoes it.
+    fn emit(&self, env: &Environment, outcome: &RunOutcome) -> Output {
+        emit(env, &render::render(outcome, self.elapsed, &self.options))
+    }
+}
+
+/// The rest of `check()` once the paths are checked: print the report, or with
+/// `--baseline` apply the baseline, writing it when it is absent or
+/// `--write-baseline` asks.
+fn finish_run(
+    call: &CheckCall,
+    env: &Environment,
+    finish: &Finish,
+    report: CheckReport,
+    targets: &[PathBuf],
+) -> Result<Output, Stop> {
     let Some(baseline_spelling) = &call.baseline else {
-        return Ok(emit(
+        return Ok(finish.emit(
             env,
-            render::render(
-                &RunOutcome {
-                    report,
-                    stale: 0,
-                    written: None,
-                },
-                elapsed,
-                &options,
-            ),
+            &RunOutcome {
+                report,
+                stale: 0,
+                written: None,
+            },
         ));
     };
-    let path = crate::paths::pure_path(Path::new(baseline_spelling));
+    let path = pure_path(Path::new(baseline_spelling));
     let layout = call.baseline_layout.unwrap_or(BaselineLayout::Split);
-    let outcome = against_baseline(&report, &targets, &path, layout, call.refresh)
-        .map_err(|e| fail(env, &e))?;
+    let outcome = against_baseline(&report, targets, &path, layout, call.refresh)
+        .map_err(|error| fail(env, &error))?;
 
-    if call.refresh || !baseline::baseline_exists(&path, layout).map_err(|e| fail(env, &e))? {
-        let write = baseline::write_baseline(&path, &outcome.regenerated, layout, &outcome.touched)
-            .map_err(|e| fail(env, &e))?;
-        let written = render::baseline_written(
-            &report,
-            &outcome,
-            &write,
-            path.display().to_string(),
-            layout,
-        );
-        return Ok(emit(env, render::render(&written, elapsed, &options)));
+    if call.refresh || !baseline::exists(&path, layout).map_err(|error| fail(env, &error))? {
+        let write = baseline::write(&path, &outcome.regenerated, layout, &outcome.touched)
+            .map_err(|error| fail(env, &error))?;
+        let written =
+            render::baseline_written(&report, &outcome, write, path.display().to_string(), layout);
+        return Ok(finish.emit(env, &written));
     }
-    Ok(emit(
-        env,
-        render::render(
-            &render::baseline_applied(&report, &outcome),
-            elapsed,
-            &options,
-        ),
-    ))
+    Ok(finish.emit(env, &render::baseline_applied(&report, &outcome)))
 }
 
 fn existing_baseline(
@@ -1440,10 +1561,10 @@ fn existing_baseline(
     layout: BaselineLayout,
     refresh: bool,
 ) -> Result<Baseline, Failure> {
-    if !baseline::baseline_exists(path, layout)? {
+    if !baseline::exists(path, layout)? {
         return Ok(Baseline::new());
     }
-    match baseline::read_baseline(path, layout) {
+    match baseline::read(path, layout) {
         // --write-baseline is the remedy the error names, so it has to survive it.
         Err(Failure::Baseline(error)) if error.unsupported_version && refresh && error.outdated => {
             Ok(Baseline::new())
@@ -1458,11 +1579,11 @@ fn against_baseline(
     path: &Path,
     layout: BaselineLayout,
     refresh: bool,
-) -> Result<crate::model::BaselineOutcome, Failure> {
+) -> Result<BaselineOutcome, Failure> {
     let existing = existing_baseline(path, layout, refresh)?;
     let keyed = baseline::keyed_violations(&report.violations, path)?;
     let prunable = baseline::prunable_files(report, targets, &existing, path)?;
-    Ok(baseline::apply_baseline(&keyed, &existing, &prunable))
+    Ok(baseline::apply(&keyed, &existing, &prunable))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 use super::unparse;
+use std::fs::read_to_string;
 
-/// Every corpus entry is `[source, expected]` where `expected` is CPython
+/// Every corpus entry is `[source, expected]` where `expected` is `CPython`
 /// 3.13's `ast.unparse` of `source` parsed as an expression. Regenerate with
 /// `uv run python crates/noprim/tests/unparse_fixtures/generate.py`.
 #[test]
@@ -9,7 +10,7 @@ fn unparse_matches_cpython_corpus() {
         env!("CARGO_MANIFEST_DIR"),
         "/tests/unparse_fixtures/corpus.json"
     );
-    let text = std::fs::read_to_string(path).expect("read corpus");
+    let text = read_to_string(path).expect("read corpus");
     let corpus: Vec<(String, String)> = serde_json::from_str(&text).expect("parse corpus");
     assert!(corpus.len() > 1000, "corpus unexpectedly small");
 

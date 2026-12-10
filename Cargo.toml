@@ -1,3 +1,136 @@
+# Workspace root. This file holds the lint policy and is protected from agent edits
+# (see .claude/settings.json and CODEOWNERS). Member crates add dependencies in their
+# own Cargo.toml and must contain `[lints] workspace = true` (enforced by
+# scripts/check-policy.sh).
+
 [workspace]
-members = ["crates/noprim"]
-resolver = "2"
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/MartinBernstorff/noprim"
+publish = false
+
+# ---------------------------------------------------------------------------
+# rustc lints
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+# Hard rules: `forbid` cannot be overridden by #[allow]/#[expect] in source.
+unsafe_code = "forbid"
+unstable_features = "forbid"
+non_ascii_idents = "forbid"
+
+# Lint groups
+future_incompatible = { level = "deny", priority = -1 }
+keyword_idents = { level = "deny", priority = -1 }
+let_underscore = { level = "deny", priority = -1 }
+nonstandard_style = { level = "deny", priority = -1 }
+refining_impl_trait = { level = "deny", priority = -1 }
+rust_2018_idioms = { level = "deny", priority = -1 }
+rust_2021_compatibility = { level = "deny", priority = -1 }
+rust_2024_compatibility = { level = "deny", priority = -1 }
+unused = { level = "deny", priority = -1 }
+deprecated_safe = { level = "deny", priority = -1 }
+
+# Allow-by-default rustc lints, all turned on
+ambiguous_negative_literals = "deny"
+closure_returning_async_block = "deny"
+deprecated_in_future = "deny"
+deref_into_dyn_supertrait = "deny"
+explicit_outlives_requirements = "deny"
+ffi_unwind_calls = "deny"
+impl_trait_redundant_captures = "deny"
+macro_use_extern_crate = "deny"
+meta_variable_misuse = "deny"
+missing_copy_implementations = "deny"
+missing_debug_implementations = "deny"
+missing_docs = "deny"
+missing_unsafe_on_extern = "deny"
+redundant_imports = "deny"
+redundant_lifetimes = "deny"
+single_use_lifetimes = "deny"
+trivial_casts = "deny"
+trivial_numeric_casts = "deny"
+unit_bindings = "deny"
+unnameable_types = "deny"
+unreachable_pub = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+unused_extern_crates = "deny"
+unused_import_braces = "deny"
+unused_lifetimes = "deny"
+unused_macro_rules = "deny"
+unused_qualifications = "deny"
+unused_results = "deny"
+variant_size_differences = "deny"
+# In the unit-test target a library is compiled as a binary, so this would
+# demand that every pub item is used by unit tests.
+dead_code_pub_in_binary = "allow"
+# Fires per build target (lib/bin/test/bench), so it gives false positives for
+# dev-dependencies. Unused dependencies are caught by `cargo machete` instead.
+unused_crate_dependencies = "allow"
+
+# ---------------------------------------------------------------------------
+# rustdoc lints
+# ---------------------------------------------------------------------------
+[workspace.lints.rustdoc]
+all = { level = "deny", priority = -1 }
+missing_crate_level_docs = "deny"
+private_doc_tests = "deny"
+unescaped_backticks = "deny"
+
+# ---------------------------------------------------------------------------
+# Clippy: every group at deny, including `restriction`.
+# Clippy itself discourages enabling `restriction` wholesale. Here it is
+# deliberate: everything is on, and the opt-outs below are only lints that
+# contradict another lint, or forbid basic language features.
+# ---------------------------------------------------------------------------
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+pedantic = { level = "deny", priority = -1 }
+nursery = { level = "deny", priority = -1 }
+cargo = { level = "deny", priority = -1 }
+restriction = { level = "deny", priority = -1 }
+
+# Required to enable the restriction group as a whole.
+blanket_clippy_restriction_lints = "allow"
+
+# --- Mutually exclusive pairs: one side of each stays denied ---------------
+implicit_return = "allow"            # keeps `needless_return` (idiomatic tail expressions)
+self_named_module_files = "allow"    # keeps `mod_module_files` (no mod.rs files)
+pub_without_shorthand = "allow"      # keeps `pub_with_shorthand` (pub(super), not pub(in super))
+separated_literal_suffix = "allow"   # keeps `unseparated_literal_suffix` (1_u32, not 1u32)
+semicolon_outside_block = "allow"    # keeps `semicolon_inside_block`
+big_endian_bytes = "allow"           # keeps `host_endian_bytes` (explicit endianness required)
+little_endian_bytes = "allow"
+inline_asm_x86_att_syntax = "allow"  # unsafe is forbidden anyway
+
+# --- Lints that forbid basic language features or good structure ------------
+question_mark_used = "allow"         # forbids `?`
+single_call_fn = "allow"             # forbids small helper functions; conflicts with too_many_lines
+missing_trait_methods = "allow"      # forces overriding every default trait method
+missing_inline_in_public_items = "allow"  # would put #[inline] on everything
+pub_use = "allow"                    # forbids re-exports, which is how crates shape their API
+pattern_type_mismatch = "allow"      # forbids match ergonomics
+inline_modules = "allow"             # forbids inline `#[cfg(test)] mod tests {}`
+single_char_lifetime_names = "allow" # forbids 'a
+integer_division_remainder_used = "allow"  # only for constant-time crypto code
+arbitrary_source_item_ordering = "allow"   # forces alphabetical item order, not logical order
+std_instead_of_alloc = "allow"       # only meaningful for no_std crates
+exhaustive_enums = "allow"           # enable both for published libraries (forces #[non_exhaustive])
+exhaustive_structs = "allow"
+
+# Duplicate dependency versions are often impossible to fix. cargo-deny
+# handles them with an explicit, reviewable skip list (deny.toml).
+multiple_crate_versions = "allow"
+
+# ---------------------------------------------------------------------------
+# Profiles
+# ---------------------------------------------------------------------------
+[profile.release]
+overflow-checks = true
+debug-assertions = false
+lto = "thin"
+codegen-units = 1

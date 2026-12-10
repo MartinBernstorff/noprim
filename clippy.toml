@@ -1,0 +1,63 @@
+# Clippy configuration. Protected from agent edits.
+
+# Tests may unwrap/expect/panic/print/index. Production code may not.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-print-in-tests = true
+allow-dbg-in-tests = false
+allow-indexing-slicing-in-tests = true
+
+# Size and complexity limits
+too-many-lines-threshold = 60
+too-many-arguments-threshold = 5
+cognitive-complexity-threshold = 12
+excessive-nesting-threshold = 4
+type-complexity-threshold = 150
+max-fn-params-bools = 1
+max-struct-bools = 2
+max-trait-bounds = 3
+large-error-threshold = 128
+enum-variant-size-threshold = 200
+stack-size-threshold = 256000
+array-size-threshold = 16384
+vec-box-size-threshold = 4096
+trivial-copy-size-limit = 16
+pass-by-value-size-limit = 256
+
+# Identifiers
+min-ident-chars-threshold = 2
+allowed-idents-below-min-chars = ["i", "j", "k", "n", "x", "y", "z", "_"]
+doc-valid-idents = ["..", "TypeScript", "JavaScript", "GitHub", "OAuth", "WebAssembly"]
+
+# Absolute paths: require `use`, except for one-level std paths
+absolute-paths-max-segments = 2
+
+# Other strictness
+avoid-breaking-exported-api = false
+check-private-items = false  # true makes clippy demand `# Panics` docs on #[test] fns
+missing-docs-in-crate-items = true
+warn-on-all-wildcard-imports = true
+disallowed-names = ["foo", "bar", "baz", "quux", "tmp", "temp", "data2", "test1"]
+
+# Project rules. Add your own; agents follow these better than prose instructions.
+disallowed-methods = [
+  { path = "std::env::set_var", reason = "not thread-safe; pass configuration explicitly" },
+  { path = "std::env::remove_var", reason = "not thread-safe; pass configuration explicitly" },
+  { path = "std::process::exit", reason = "skips destructors; return an error from main" },
+  { path = "std::thread::sleep", reason = "use an injected clock/timer so tests stay fast" },
+  { path = "std::mem::forget", reason = "leaks resources; use ManuallyDrop if truly needed" },
+]
+disallowed-types = [
+  { path = "std::collections::HashMap", reason = "iteration order is random; use BTreeMap, or HashMap via an alias with a documented reason" },
+  { path = "std::collections::HashSet", reason = "iteration order is random; use BTreeSet" },
+]
+disallowed-macros = [
+  { path = "std::todo", reason = "no unfinished code" },
+  { path = "std::unimplemented", reason = "no unfinished code" },
+  { path = "std::dbg", reason = "debug leftovers" },
+]
+
+# Trait impls may rename parameters only for these traits (e.g. `f` -> `formatter`,
+# because `min_ident_chars` forbids single-letter names).
+allow-renamed-params-for = ["..", "core::fmt::Display", "core::fmt::Debug", "core::fmt::Write"]

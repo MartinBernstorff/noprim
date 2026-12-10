@@ -1,5 +1,5 @@
 //! OWNER: agent G. Port of `noprim_core.baseline` and `noprim_io.baseline`.
-mod json;
+pub mod json;
 
 use crate::check::pyos::{
     display, existing_directory, mkdir_parents, os_error, parent, parents, relpath, resolve,
@@ -11,19 +11,25 @@ use crate::model::{
 };
 use crate::paths::{pure_path, repo_root};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{read as read_bytes, read_dir, remove_dir, remove_file};
 use std::path::{Path, PathBuf};
 
+/// How a baseline is stored: `--baseline-layout`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BaselineLayout {
+pub enum Layout {
+    /// A directory holding one document per source file.
     Split,
+    /// One document for every source file.
     Single,
 }
 
-impl BaselineLayout {
-    pub fn as_str(self) -> &'static str {
+impl Layout {
+    /// The spelling `--baseline-layout` takes.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
         match self {
-            BaselineLayout::Split => "split",
-            BaselineLayout::Single => "single",
+            Self::Split => "split",
+            Self::Single => "single",
         }
     }
 }
@@ -31,15 +37,18 @@ impl BaselineLayout {
 /// `BaselineError` and its subclasses. `message` is `str(error)`. `outdated` mirrors
 /// `UnsupportedBaselineVersionError.outdated` (false for every other kind).
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BaselineError {
+pub struct Error {
+    /// `str(error)`.
     pub message: String,
+    /// Whether it is an `UnsupportedBaselineVersionError`.
     pub unsupported_version: bool,
+    /// Whether the unsupported version is an older one.
     pub outdated: bool,
 }
 
-impl BaselineError {
-    fn plain(message: String) -> Failure {
-        Failure::Baseline(BaselineError {
+impl Error {
+    const fn plain(message: String) -> Failure {
+        Failure::Baseline(Self {
             message,
             unsupported_version: false,
             outdated: false,
@@ -47,7 +56,7 @@ impl BaselineError {
     }
 
     fn malformed(path: &Path) -> Failure {
-        BaselineError::plain(format!("{}: not a valid noprim baseline", display(path)))
+        Self::plain(format!("{}: not a valid noprim baseline", display(path)))
     }
 
     fn unsupported(path: &Path, version: &json::Version) -> Failure {
@@ -57,7 +66,7 @@ impl BaselineError {
         } else {
             "upgrade noprim"
         };
-        Failure::Baseline(BaselineError {
+        Failure::Baseline(Self {
             message: format!(
                 "{}: unsupported baseline version {version}; {remedy}",
                 display(path)
@@ -67,16 +76,12 @@ impl BaselineError {
         })
     }
 
-    fn layout_mismatch(path: &Path, layout: BaselineLayout) -> Failure {
-        let split = layout == BaselineLayout::Split;
+    fn layout_mismatch(path: &Path, layout: Layout) -> Failure {
+        let split = layout == Layout::Split;
         let found = if split { "a file" } else { "a directory" };
         let wanted = if split { "a directory" } else { "a file" };
-        let other = if split {
-            BaselineLayout::Single
-        } else {
-            BaselineLayout::Split
-        };
-        BaselineError::plain(format!(
+        let other = if split { Layout::Single } else { Layout::Split };
+        Self::plain(format!(
             "{}: is {found}, but --baseline-layout {} writes {wanted}; pass --baseline-layout {}",
             display(path),
             layout.as_str(),
@@ -85,45 +90,54 @@ impl BaselineError {
     }
 
     fn unmirrorable(filename: &Filename) -> Failure {
-        BaselineError::plain(format!(
+        Self::plain(format!(
             "{}: lies outside the baseline directory, so it has no file of its own; pass --baseline-layout single",
             filename.0
         ))
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct BaselineWrite {
+/// What writing a baseline did, for the summary line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Written {
+    /// Documents written.
     pub written: usize,
+    /// Documents deleted because their file no longer has violations.
     pub deleted: usize,
 }
 
-/// Anything main.py's `_fail` would print: BaselineError, OSError, ValidationError.
+/// Anything main.py's `_fail` would print: `BaselineError`, `OSError`, `ValidationError`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Failure {
-    Baseline(BaselineError),
+    /// A `BaselineError`.
+    Baseline(Error),
+    /// Anything else, already worded.
     Other(String),
 }
 
 impl Failure {
     /// What `_fail` prints after `error: `.
+    #[must_use]
     pub fn message(&self) -> &str {
         match self {
-            Failure::Baseline(error) => &error.message,
-            Failure::Other(message) => message,
+            Self::Baseline(error) => &error.message,
+            Self::Other(message) => message,
         }
     }
 }
 
 impl From<String> for Failure {
-    fn from(message: String) -> Failure {
-        Failure::Other(message)
+    fn from(message: String) -> Self {
+        Self::Other(message)
     }
 }
 
 // ---------------------------------------------------------------- core
 
-pub fn apply_baseline(
+/// Port of `apply_baseline`: splits violations into the new and the recorded, and
+/// works out what the baseline should become.
+#[must_use]
+pub fn apply(
     keyed: &[KeyedViolation],
     baseline: &Baseline,
     prunable: &BTreeSet<Filename>,
@@ -170,10 +184,10 @@ pub fn apply_baseline(
 struct Anchor(PathBuf);
 
 impl Anchor {
-    fn of(path: &Path) -> Result<Anchor, Failure> {
+    fn of(path: &Path) -> Result<Self, Failure> {
         let directory = parent(&resolve(&pure_path(path)));
         existing_directory(&directory)?;
-        Ok(Anchor(repo_root(&directory).unwrap_or(directory)))
+        Ok(Self(repo_root(&directory).unwrap_or(directory)))
     }
 
     fn relative(&self, file: &Path) -> Filename {
@@ -186,6 +200,11 @@ impl Anchor {
     }
 }
 
+/// Each violation with the key it is recorded under, relative to the baseline's anchor.
+///
+/// # Errors
+///
+/// When the directory holding the baseline does not exist.
 pub fn keyed_violations(
     violations: &[Violation],
     path: &Path,
@@ -213,6 +232,12 @@ fn within(file: &Path, targets: &[PathBuf]) -> bool {
         .any(|target| file.starts_with(&target))
 }
 
+/// The files whose entries a refresh may drop: every file analysed (and parsed), and
+/// every recorded file under the targets that no longer exists.
+///
+/// # Errors
+///
+/// When the directory holding the baseline does not exist.
 pub fn prunable_files(
     report: &CheckReport,
     targets: &[PathBuf],
@@ -248,7 +273,7 @@ fn documents(path: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut stack = vec![path.to_path_buf()];
     while let Some(directory) = stack.pop() {
-        let Ok(listing) = std::fs::read_dir(&directory) else {
+        let Ok(listing) = read_dir(&directory) else {
             continue;
         };
         for entry in listing.flatten() {
@@ -265,43 +290,55 @@ fn documents(path: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn guarded(path: &Path, layout: BaselineLayout) -> Result<PathBuf, Failure> {
-    let path = pure_path(path);
+fn guarded(path: &Path, layout: Layout) -> Result<PathBuf, Failure> {
+    let normalised = pure_path(path);
     let mismatched = match layout {
-        BaselineLayout::Split => path.is_file(),
-        BaselineLayout::Single => path.is_dir(),
+        Layout::Split => normalised.is_file(),
+        Layout::Single => normalised.is_dir(),
     };
     if mismatched {
-        return Err(BaselineError::layout_mismatch(&path, layout));
+        return Err(Error::layout_mismatch(&normalised, layout));
     }
-    Ok(path)
+    Ok(normalised)
 }
 
-// Guarded, so a path of the wrong kind can never be read as merely absent: that
-// would suppress nothing and report everything instead of naming the other layout.
-pub fn baseline_exists(path: &Path, layout: BaselineLayout) -> Result<bool, Failure> {
+/// Whether a baseline is recorded at `path`.
+///
+/// Guarded, so a path of the wrong kind can never be read as merely absent: that
+/// would suppress nothing and report everything instead of naming the other layout.
+///
+/// # Errors
+///
+/// When `path` is of the other layout's kind.
+pub fn exists(path: &Path, layout: Layout) -> Result<bool, Failure> {
     let guarded = guarded(path, layout)?;
     Ok(match layout {
-        BaselineLayout::Single => guarded.is_file(),
+        Layout::Single => guarded.is_file(),
         // An empty directory records nothing, so it is not a baseline yet.
-        BaselineLayout::Split => !documents(&guarded).is_empty(),
+        Layout::Split => !documents(&guarded).is_empty(),
     })
 }
 
 fn keys(path: &Path) -> Result<Vec<BaselineKey>, Failure> {
-    let bytes = std::fs::read(path).map_err(|error| os_error(&error, path))?;
-    let document = json::read_document(&bytes).ok_or_else(|| BaselineError::malformed(path))?;
+    let bytes = read_bytes(path).map_err(|error| os_error(&error, path))?;
+    let document = json::read_document(&bytes).ok_or_else(|| Error::malformed(path))?;
     if !document.version.is_current() {
-        return Err(BaselineError::unsupported(path, &document.version));
+        return Err(Error::unsupported(path, &document.version));
     }
     Ok(document.keys)
 }
 
-pub fn read_baseline(path: &Path, layout: BaselineLayout) -> Result<Baseline, Failure> {
+/// Every key the baseline at `path` records.
+///
+/// # Errors
+///
+/// When `path` is of the other layout's kind, cannot be read, is not a valid baseline
+/// or has an unsupported version.
+pub fn read(path: &Path, layout: Layout) -> Result<Baseline, Failure> {
     let guarded = guarded(path, layout)?;
     match layout {
-        BaselineLayout::Single => Ok(keys(&guarded)?.into_iter().collect()),
-        BaselineLayout::Split => {
+        Layout::Single => Ok(keys(&guarded)?.into_iter().collect()),
+        Layout::Split => {
             let mut baseline = Baseline::new();
             for document in documents(&guarded) {
                 baseline.extend(keys(&document)?);
@@ -326,17 +363,17 @@ fn target(path: &Path, filename: &Filename) -> PathBuf {
 // absent for everyone who pulls.
 fn prune(directory: PathBuf, root: &Path) -> Result<(), Failure> {
     let mut current = directory;
-    while current != root && parents(&current).iter().any(|up| up == root) {
-        let listing = std::fs::read_dir(&current).map_err(|error| os_error(&error, &current))?;
+    while current != root && parents(&current).iter().any(|ancestor| ancestor == root) {
+        let listing = read_dir(&current).map_err(|error| os_error(&error, &current))?;
         let mut empty = true;
         for entry in listing {
-            entry.map_err(|error| os_error(&error, &current))?;
+            let _entry = entry.map_err(|error| os_error(&error, &current))?;
             empty = false;
         }
         if !empty {
             break;
         }
-        std::fs::remove_dir(&current).map_err(|error| os_error(&error, &current))?;
+        remove_dir(&current).map_err(|error| os_error(&error, &current))?;
         current = parent(&current);
     }
     Ok(())
@@ -346,56 +383,61 @@ fn write_split(
     path: &Path,
     baseline: &Baseline,
     touched: &BTreeSet<Filename>,
-) -> Result<BaselineWrite, Failure> {
+) -> Result<Written, Failure> {
     // `touched` is a BTreeSet of Filename, which orders as its string does.
     if let Some(escaping) = touched.iter().find(|filename| !mirrorable(filename)) {
-        return Err(BaselineError::unmirrorable(escaping));
+        return Err(Error::unmirrorable(escaping));
     }
     let mut by_file: BTreeMap<&Filename, Vec<&BaselineKey>> = BTreeMap::new();
     for key in baseline {
         by_file.entry(&key.filename).or_default().push(key);
     }
-    let recorded: Vec<&Filename> = touched
+    // In `touched` order, since both order a Filename as its string.
+    let recorded = by_file
         .iter()
-        .filter(|filename| by_file.contains_key(filename))
-        .collect();
-    let emptied: Vec<&Filename> = touched
-        .iter()
-        .filter(|filename| !by_file.contains_key(filename))
-        .collect();
-    for filename in &recorded {
+        .filter(|(filename, _)| touched.contains(**filename));
+    let mut written = 0_usize;
+    for (filename, keys) in recorded {
         let target = target(path, filename);
         mkdir_parents(&parent(&target))?;
-        write_text(&target, &json::serialise(by_file[filename].iter().copied()))?;
+        write_text(&target, &json::serialise(keys.iter().copied()))?;
+        written = written.strict_add(1);
     }
-    let mut deleted = 0;
+    let emptied = touched
+        .iter()
+        .filter(|filename| !by_file.contains_key(filename));
+    let mut deleted = 0_usize;
     for filename in emptied {
         let target = target(path, filename);
         if !target.is_file() {
             continue;
         }
-        std::fs::remove_file(&target).map_err(|error| os_error(&error, &target))?;
+        remove_file(&target).map_err(|error| os_error(&error, &target))?;
         prune(parent(&target), path)?;
-        deleted += 1;
+        deleted = deleted.strict_add(1);
     }
-    Ok(BaselineWrite {
-        written: recorded.len(),
-        deleted,
-    })
+    Ok(Written { written, deleted })
 }
 
-pub fn write_baseline(
+/// Records `baseline` at `path`, rewriting only the documents of `touched` files in the
+/// split layout.
+///
+/// # Errors
+///
+/// When `path` is of the other layout's kind, a file lies outside a split baseline's
+/// directory, or a document cannot be written or removed.
+pub fn write(
     path: &Path,
     baseline: &Baseline,
-    layout: BaselineLayout,
+    layout: Layout,
     touched: &BTreeSet<Filename>,
-) -> Result<BaselineWrite, Failure> {
+) -> Result<Written, Failure> {
     let guarded = guarded(path, layout)?;
     match layout {
-        BaselineLayout::Split => write_split(&guarded, baseline, touched),
-        BaselineLayout::Single => {
+        Layout::Split => write_split(&guarded, baseline, touched),
+        Layout::Single => {
             write_text(&guarded, &json::serialise(baseline))?;
-            Ok(BaselineWrite {
+            Ok(Written {
                 written: 1,
                 deleted: 0,
             })

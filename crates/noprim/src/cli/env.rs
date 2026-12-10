@@ -1,139 +1,184 @@
 //! What the process learns from its surroundings: environment variables, which streams
 //! are terminals and how wide they are. Snapshotted once so the CLI is testable.
-use std::collections::HashMap;
+use super::rich::Console;
+use std::collections::BTreeMap;
+use std::env;
+use std::io::{IsTerminal as _, stderr, stdin, stdout};
+#[cfg(unix)]
+use std::os::fd::AsFd;
 
+use rustix::fs::{Access, access};
+
+/// A snapshot of the process's environment, taken once so the CLI can be tested.
 #[derive(Clone, Debug, Default)]
 pub struct Environment {
-    pub vars: HashMap<String, String>,
+    /// The environment variables whose names are valid UTF-8.
+    pub vars: BTreeMap<String, String>,
     /// isatty of stdin, stdout, stderr.
     pub tty: [bool; 3],
     /// `os.get_terminal_size(fd)` of stdin, stdout, stderr: (columns, lines).
-    pub sizes: [Option<(usize, usize)>; 3],
+    pub sizes: [Option<(u16, u16)>; 3],
 }
 
+/// `os.get_terminal_size(fd)`: the `TIOCGWINSZ` of `stream`, or `None` when it is
+/// not a terminal.
 #[cfg(unix)]
-fn terminal_size(fd: i32) -> Option<(usize, usize)> {
-    // SAFETY: TIOCGWINSZ fills a winsize we own; failure leaves it untouched.
-    unsafe {
-        let mut size: libc::winsize = std::mem::zeroed();
-        if libc::ioctl(fd, libc::TIOCGWINSZ, &mut size) == 0 {
-            Some((size.ws_col as usize, size.ws_row as usize))
-        } else {
-            None
-        }
-    }
+fn terminal_size<S>(stream: S) -> Option<(u16, u16)>
+where
+    S: AsFd,
+{
+    use rustix::termios::tcgetwinsize;
+    let size = tcgetwinsize(stream).ok()?;
+    Some((size.ws_col, size.ws_row))
 }
 
+/// No terminal sizes off Unix.
 #[cfg(not(unix))]
-fn terminal_size(_fd: i32) -> Option<(usize, usize)> {
+const fn terminal_size<S>(_stream: S) -> Option<(u16, u16)> {
     None
 }
 
-fn isatty(fd: i32) -> bool {
-    // SAFETY: isatty only inspects the descriptor.
-    unsafe { libc::isatty(fd) == 1 }
-}
-
 /// `os.access(path, os.R_OK)`.
+#[must_use]
 pub fn readable(path: &str) -> bool {
-    let Ok(c_path) = std::ffi::CString::new(path) else {
-        return false;
-    };
-    // SAFETY: c_path is a valid NUL-terminated string.
-    unsafe { libc::access(c_path.as_ptr(), libc::R_OK) == 0 }
+    access(path, Access::READ_OK).is_ok()
 }
 
 impl Environment {
-    pub fn from_process() -> Environment {
-        Environment {
-            vars: std::env::vars_os()
-                .filter_map(|(k, v)| {
-                    Some((k.into_string().ok()?, v.to_string_lossy().into_owned()))
+    /// Reads the variables, terminal flags and terminal sizes of this process.
+    #[must_use]
+    pub fn from_process() -> Self {
+        Self {
+            vars: env::vars_os()
+                .filter_map(|(name, value)| {
+                    Some((
+                        name.into_string().ok()?,
+                        value.to_string_lossy().into_owned(),
+                    ))
                 })
                 .collect(),
-            tty: [isatty(0), isatty(1), isatty(2)],
-            sizes: [terminal_size(0), terminal_size(1), terminal_size(2)],
+            tty: [
+                stdin().is_terminal(),
+                stdout().is_terminal(),
+                stderr().is_terminal(),
+            ],
+            sizes: [
+                terminal_size(stdin()),
+                terminal_size(stdout()),
+                terminal_size(stderr()),
+            ],
         }
     }
 
+    /// The value of the variable `name`, if it is set.
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&str> {
         self.vars.get(name).map(String::as_str)
     }
 
     /// Set and non-empty, as `if getenv(...)` reads it.
     fn truthy(&self, name: &str) -> bool {
-        self.get(name).is_some_and(|v| !v.is_empty())
+        self.get(name).is_some_and(|value| !value.is_empty())
+    }
+
+    /// Whether stderr (or else stdout) is a terminal.
+    const fn is_tty(&self, stderr: bool) -> bool {
+        let [_, stdout_tty, stderr_tty] = self.tty;
+        if stderr { stderr_tty } else { stdout_tty }
+    }
+
+    /// A variable that is set to nothing but ASCII digits, as an integer.
+    fn digits(&self, name: &str) -> Option<i64> {
+        self.get(name)
+            .filter(|value| {
+                !value.is_empty() && value.chars().all(|character| character.is_ascii_digit())
+            })?
+            .parse::<i64>()
+            .ok()
+    }
+
+    /// rich's own terminal detection, with Typer's overrides applied first.
+    fn is_terminal(&self, stderr: bool) -> bool {
+        let force_terminal = if self.truthy("_TYPER_FORCE_DISABLE_TERMINAL") {
+            Some(false)
+        } else if self.truthy("GITHUB_ACTIONS")
+            || self.truthy("FORCE_COLOR")
+            || self.truthy("PY_COLORS")
+        {
+            Some(true)
+        } else {
+            None
+        };
+        force_terminal.unwrap_or_else(|| {
+            match (self.get("TTY_COMPATIBLE"), self.get("FORCE_COLOR")) {
+                (Some("0"), _) => false,
+                (Some("1"), _) => true,
+                (_, Some(force)) => !force.is_empty(),
+                _ => self.is_tty(stderr),
+            }
+        })
     }
 
     /// `rich_utils._get_rich_console(stderr)`: Typer's settings applied to rich's
     /// own detection.
-    pub fn rich_console(&self, stderr: bool) -> super::rich::Console {
+    #[must_use]
+    pub fn rich_console(&self, stderr: bool) -> Console {
         let max_width = self
             .get("TERMINAL_WIDTH")
-            .filter(|v| !v.is_empty())
+            .filter(|value| !value.is_empty())
             .and_then(py_int);
-        let mut force_terminal = None;
-        if self.truthy("GITHUB_ACTIONS") || self.truthy("FORCE_COLOR") || self.truthy("PY_COLORS") {
-            force_terminal = Some(true);
-        }
-        if self.truthy("_TYPER_FORCE_DISABLE_TERMINAL") {
-            force_terminal = Some(false);
-        }
-        let is_terminal = match force_terminal {
-            Some(forced) => forced,
-            None => match (self.get("TTY_COMPATIBLE"), self.get("FORCE_COLOR")) {
-                (Some("0"), _) => false,
-                (Some("1"), _) => true,
-                (_, Some(force)) => !force.is_empty(),
-                _ => self.tty[if stderr { 2 } else { 1 }],
-            },
-        };
-        let digits = |name: &str| {
-            self.get(name)
-                .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit()))
-                .and_then(|v| v.parse::<i64>().ok())
-        };
-        let fixed_width = max_width.or_else(|| digits("COLUMNS"));
-        let fixed_height = digits("LINES");
+        let is_terminal = self.is_terminal(stderr);
+        let fixed_width = max_width.or_else(|| self.digits("COLUMNS"));
+        let fixed_height = self.digits("LINES");
         let term = self.get("TERM").unwrap_or("").to_lowercase();
         let dumb = is_terminal && (term == "dumb" || term == "unknown");
-        let width = if let (Some(w), Some(_)) = (fixed_width, fixed_height) {
-            w
-        } else if dumb {
-            80
-        } else {
-            let mut width = self.sizes.iter().flatten().next().map(|(c, _)| *c as i64);
-            if let Some(columns) = digits("COLUMNS") {
-                width = Some(columns);
-            }
-            let width = match width {
-                Some(0) | None => 80,
-                Some(w) => w,
-            };
-            fixed_width.unwrap_or(width)
+        let width = match (fixed_width, fixed_height) {
+            (Some(fixed), Some(_)) => fixed,
+            _ if dumb => 80,
+            _ => fixed_width.unwrap_or_else(|| self.measured_width()),
         };
-        super::rich::Console {
-            width: width.max(0) as usize,
+        Console {
+            // A negative width clamps to zero.
+            width: usize::try_from(width).unwrap_or(0),
             color: is_terminal && !dumb,
             no_color: self.truthy("NO_COLOR"),
         }
     }
 
+    /// rich's width when nothing fixes it: `COLUMNS`, else the first terminal's
+    /// columns, with 0 or nothing meaning 80.
+    fn measured_width(&self) -> i64 {
+        self.digits("COLUMNS")
+            .or_else(|| {
+                self.sizes
+                    .iter()
+                    .flatten()
+                    .next()
+                    .map(|&(columns, _)| i64::from(columns))
+            })
+            .filter(|&width| width != 0)
+            .unwrap_or(80)
+    }
+
     /// click's `HelpFormatter` width: `max(min(terminal columns, 80) - 2, 50)`.
+    #[must_use]
     pub fn usage_width(&self) -> usize {
-        let columns = self.get("COLUMNS").and_then(py_int).unwrap_or(0);
-        let lines = self.get("LINES").and_then(py_int).unwrap_or(0);
-        let mut columns = columns;
-        if columns <= 0 || lines <= 0 {
-            let size = self.sizes[1].unwrap_or((80, 24));
-            if columns <= 0 {
-                columns = if size.0 == 0 { 80 } else { size.0 as i64 };
-            }
+        let mut columns = self.get("COLUMNS").and_then(py_int).unwrap_or(0);
+        if columns <= 0 {
+            // click asks the terminal only when COLUMNS or LINES is unusable, and
+            // COLUMNS being unusable is the only case that reads the answer.
+            let [_, stdout_size, _] = self.sizes;
+            columns = match stdout_size.unwrap_or((80, 24)) {
+                (0, _) => 80,
+                (size_columns, _) => i64::from(size_columns),
+            };
         }
-        (columns.min(80) - 2).max(50) as usize
+        // `columns` is positive here, so the conversion cannot fail.
+        usize::try_from(columns.min(80)).map_or(50, |width| width.saturating_sub(2).max(50))
     }
 
     /// `TYPER_USE_RICH`, read the way `parse_boolean_env_var` reads it.
+    #[must_use]
     pub fn use_rich(&self) -> bool {
         !matches!(
             self.get("TYPER_USE_RICH").map(str::to_lowercase).as_deref(),
@@ -142,18 +187,19 @@ impl Environment {
     }
 
     /// click's `should_strip_ansi`: echo strips escapes from anything not a terminal.
-    pub fn strips_ansi(&self, stderr: bool) -> bool {
-        !self.tty[if stderr { 2 } else { 1 }]
+    #[must_use]
+    pub const fn strips_ansi(&self, stderr: bool) -> bool {
+        !self.is_tty(stderr)
     }
 }
 
 /// Python's `int(str)` for the spellings environment variables use.
 fn py_int(value: &str) -> Option<i64> {
     let trimmed = value.trim();
-    let (sign, digits) = match trimmed.strip_prefix('-') {
-        Some(rest) => (-1, rest),
-        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
+    let (sign, digits) = trimmed.strip_prefix('-').map_or_else(
+        || (1_i64, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+        |rest| (-1_i64, rest),
+    );
     if digits.is_empty()
         || digits.starts_with('_')
         || digits.ends_with('_')
@@ -161,33 +207,47 @@ fn py_int(value: &str) -> Option<i64> {
     {
         return None;
     }
-    let cleaned: String = digits.chars().filter(|c| *c != '_').collect();
-    if !cleaned.chars().all(|c| c.is_ascii_digit()) {
+    let cleaned: String = digits
+        .chars()
+        .filter(|character| *character != '_')
+        .collect();
+    if !cleaned.chars().all(|character| character.is_ascii_digit()) {
         return None;
     }
-    cleaned.parse::<i64>().ok().map(|n| n * sign)
+    // A parsed run of digits is non-negative, so negating it cannot overflow.
+    cleaned
+        .parse::<i64>()
+        .ok()
+        .map(|number| number.strict_mul(sign))
+}
+
+/// What follows one ANSI CSI escape at the start of `text` (`ESC [`, then digits,
+/// `;` or `?`, then a letter), or `None` when `text` does not start with one.
+fn after_escape(text: &str) -> Option<&str> {
+    let params = text.strip_prefix("\x1b[")?;
+    let terminator = params.trim_start_matches(|character: char| {
+        character == ';' || character == '?' || character.is_ascii_digit()
+    });
+    let mut chars = terminator.chars();
+    let letter = chars.next()?;
+    letter.is_ascii_alphabetic().then_some(chars.as_str())
 }
 
 /// click's `_ansi_re` removal.
+#[must_use]
 pub fn strip_ansi(text: &str) -> String {
-    let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
-    let mut index = 0;
-    while index < chars.len() {
-        if chars[index] == '\x1b' && chars.get(index + 1) == Some(&'[') {
-            let mut end = index + 2;
-            while end < chars.len()
-                && (chars[end] == ';' || chars[end] == '?' || chars[end].is_ascii_digit())
-            {
-                end += 1;
-            }
-            if end < chars.len() && chars[end].is_ascii_alphabetic() {
-                index = end + 1;
-                continue;
-            }
+    let mut rest = text;
+    loop {
+        if let Some(after) = after_escape(rest) {
+            rest = after;
+            continue;
         }
-        out.push(chars[index]);
-        index += 1;
+        let mut chars = rest.chars();
+        let Some(character) = chars.next() else {
+            return out;
+        };
+        out.push(character);
+        rest = chars.as_str();
     }
-    out
 }

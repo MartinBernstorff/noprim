@@ -1,8 +1,9 @@
 //! Port of `noprim_core.rules.predicate_return`.
 use crate::annotations::text_is_exactly;
 use crate::model::{CheckConfig, Site, Surface, SymbolName};
-use crate::rules::rule::{generic_message, Rule};
+use crate::rules::rule::{Rule, generic_message};
 
+/// NOPRIM007: a function returning a bare `bool`.
 pub const PREDICATE_RETURN: Rule = Rule {
     code: "NOPRIM007",
     name: "predicate-return",
@@ -12,9 +13,11 @@ pub const PREDICATE_RETURN: Rule = Rule {
     message: generic_message,
 };
 
+/// Whether a site is a return annotated with exactly `bool`.
+#[must_use]
 pub fn returns_a_bare_bool(site: &Site) -> bool {
     site.surface == Surface::Return
-        && text_is_exactly(&site.annotation, &SymbolName("bool".to_string()))
+        && text_is_exactly(&site.annotation, &SymbolName("bool".to_owned()))
 }
 
 fn applies(site: &Site, config: &CheckConfig) -> bool {
@@ -24,6 +27,7 @@ fn applies(site: &Site, config: &CheckConfig) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rules;
     use crate::rules::rule::testing::{config, default_denied_without, site};
 
     fn applies_to(surface: Surface, annotation: &str, config: &CheckConfig) -> bool {
@@ -66,6 +70,6 @@ mod tests {
 
     #[test]
     fn is_outside_the_core_preset() {
-        assert!(!crate::rules::core_selection().contains(&PREDICATE_RETURN.code()));
+        assert!(!rules::core_selection().contains(&PREDICATE_RETURN.code()));
     }
 }

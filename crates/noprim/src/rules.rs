@@ -11,7 +11,8 @@ pub mod top_type_attribute;
 pub mod top_type_parameter;
 pub mod top_type_return;
 
-use crate::model::{Preset, RuleCode, Selection, Selector};
+use crate::model::{Preset, RuleCode, Selection, Selector, Violation};
+use core::slice;
 pub use rule::Rule;
 
 /// Registry order is the order rules fire in at one site, so it is output order.
@@ -34,7 +35,11 @@ fn unknown_selectors(selectors: &[&Selector]) -> String {
     format!("no rule matches: {}", spelled.join(", "))
 }
 
-/// Port of `rule_for`. Err is the `UnknownRuleCodeError` message.
+/// Port of `rule_for`.
+///
+/// # Errors
+///
+/// The `UnknownRuleCodeError` message, when no rule owns `code`.
 pub fn rule_for(code: &RuleCode) -> Result<&'static Rule, String> {
     RULES
         .iter()
@@ -42,10 +47,12 @@ pub fn rule_for(code: &RuleCode) -> Result<&'static Rule, String> {
         .ok_or_else(|| format!("no rule with code {}", code.0))
 }
 
-fn selection_of<'a>(members: impl Iterator<Item = &'a Rule>) -> Selection {
+fn selection_of(members: impl Iterator<Item = &'static Rule>) -> Selection {
     Selection(members.map(Rule::code).collect())
 }
 
+/// The rules the `core` preset turns on.
+#[must_use]
 pub fn core_selection() -> Selection {
     selection_of(
         RULES
@@ -54,10 +61,14 @@ pub fn core_selection() -> Selection {
     )
 }
 
+/// The rules the `all` preset turns on: every rule in some preset.
+#[must_use]
 pub fn all_selection() -> Selection {
     selection_of(RULES.iter().filter(|rule| rule.in_preset.is_some()))
 }
 
+/// The rules `preset` turns on.
+#[must_use]
 pub fn preset_selection(preset: Preset) -> Selection {
     match preset {
         Preset::Core => core_selection(),
@@ -81,10 +92,14 @@ fn selected(selectors: &[Selector]) -> Selection {
 ///
 /// A selector that names no rule is a typo, and silently doing nothing is the failure
 /// this validation exists to prevent.
+///
+/// # Errors
+///
+/// The `UnknownSelectorError` message naming every selector that matches no rule.
 pub fn validate_selectors(selectors: &[Selector]) -> Result<(), String> {
     let unknown: Vec<&Selector> = selectors
         .iter()
-        .filter(|selector| selected(std::slice::from_ref(*selector)).0.is_empty())
+        .filter(|selector| selected(slice::from_ref(*selector)).0.is_empty())
         .collect();
     if unknown.is_empty() {
         Ok(())
@@ -93,8 +108,11 @@ pub fn validate_selectors(selectors: &[Selector]) -> Result<(), String> {
     }
 }
 
-/// Port of `registry.selection`. Err is the `UnknownSelectorError` message,
-/// e.g. "no rule matches: NOPRIM999".
+/// Port of `registry.selection`.
+///
+/// # Errors
+///
+/// The `UnknownSelectorError` message, e.g. "no rule matches: NOPRIM999".
 pub fn selection(
     preset: Preset,
     select: Option<&[Selector]>,
@@ -103,13 +121,10 @@ pub fn selection(
 ) -> Result<Selection, String> {
     validate_selectors(extend)?;
     validate_selectors(ignore)?;
-    if let Some(select) = select {
-        validate_selectors(select)?;
+    if let Some(selectors) = select {
+        validate_selectors(selectors)?;
     }
-    let chosen = match select {
-        None => preset_selection(preset),
-        Some(select) => selected(select),
-    };
+    let chosen = select.map_or_else(|| preset_selection(preset), selected);
     let ignored = selected(ignore);
     Ok(Selection(
         chosen
@@ -125,11 +140,12 @@ pub fn selection(
 ///
 /// Python raises `UnknownRuleCodeError` for a code no rule owns; every violation is
 /// stamped by a registered rule, so that cannot happen, and the generic wording stands in.
-pub fn message(violation: &crate::model::Violation) -> String {
-    match rule_for(&violation.code) {
-        Ok(rule) => rule.message(violation),
-        Err(_) => rule::generic_message(violation),
-    }
+#[must_use]
+pub fn message(violation: &Violation) -> String {
+    rule_for(&violation.code).map_or_else(
+        |_| rule::generic_message(violation),
+        |rule| rule.message(violation),
+    )
 }
 
 #[cfg(test)]
@@ -181,62 +197,56 @@ mod tests {
 
     #[test]
     fn registry_order_and_metadata_match_python() {
-        let rows: Vec<(&str, &str, &str, Option<&str>)> = RULES
-            .iter()
-            .map(|rule| {
-                (
-                    rule.code,
-                    rule.name,
-                    rule.example,
-                    rule.in_preset.map(Preset::as_str),
-                )
-            })
-            .collect();
+        let column = |field: fn(&Rule) -> &'static str| RULES.iter().map(field).collect::<Vec<_>>();
         assert_eq!(
-            rows,
+            column(|rule| rule.code),
             [
-                (
-                    "NOPRIM001",
-                    "primitive-parameter",
-                    "def send(to: str) -> None",
-                    Some("core")
-                ),
-                (
-                    "NOPRIM002",
-                    "primitive-return",
-                    "def total() -> int",
-                    Some("core")
-                ),
-                (
-                    "NOPRIM003",
-                    "primitive-attribute",
-                    "class Order: id: str",
-                    Some("core")
-                ),
-                (
-                    "NOPRIM004",
-                    "top-type-parameter",
-                    "def send(to: Any) -> None",
-                    Some("all")
-                ),
-                (
-                    "NOPRIM005",
-                    "top-type-return",
-                    "def payload() -> Any",
-                    Some("all")
-                ),
-                (
-                    "NOPRIM006",
-                    "top-type-attribute",
-                    "class Order: meta: Any",
-                    Some("all")
-                ),
-                (
-                    "NOPRIM007",
-                    "predicate-return",
-                    "def is_ready() -> bool",
-                    None
-                ),
+                "NOPRIM001",
+                "NOPRIM002",
+                "NOPRIM003",
+                "NOPRIM004",
+                "NOPRIM005",
+                "NOPRIM006",
+                "NOPRIM007"
+            ]
+        );
+        assert_eq!(
+            column(|rule| rule.name),
+            [
+                "primitive-parameter",
+                "primitive-return",
+                "primitive-attribute",
+                "top-type-parameter",
+                "top-type-return",
+                "top-type-attribute",
+                "predicate-return",
+            ]
+        );
+        assert_eq!(
+            column(|rule| rule.example),
+            [
+                "def send(to: str) -> None",
+                "def total() -> int",
+                "class Order: id: str",
+                "def send(to: Any) -> None",
+                "def payload() -> Any",
+                "class Order: meta: Any",
+                "def is_ready() -> bool",
+            ]
+        );
+        assert_eq!(
+            RULES
+                .iter()
+                .map(|rule| rule.in_preset.map(Preset::as_str))
+                .collect::<Vec<_>>(),
+            [
+                Some("core"),
+                Some("core"),
+                Some("core"),
+                Some("all"),
+                Some("all"),
+                Some("all"),
+                None
             ]
         );
     }
