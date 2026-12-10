@@ -57,8 +57,12 @@ tasks:
     script: |
       set -euo pipefail
       cargo build --release --locked
+      # Run a private copy: a concurrent `uv run` rebuilds the project with maturin,
+      # which relinks target/release/noprim out from under a long parity run.
+      candidate="$(mktemp -d)/noprim"
+      cp "$workspaceRoot/target/release/noprim" "$candidate"
       cd "$workspaceRoot"
-      uv run python parity/run.py --candidate target/release/noprim \
+      uv run python parity/run.py --candidate "$candidate" \
         --expect-fail config/discovery/noprim-not-a-table \
         --expect-fail config/malformed/toml-not-utf8
     inputs:
@@ -73,8 +77,12 @@ tasks:
     script: |
       set -euo pipefail
       cargo build --release --locked
+      # Run a private copy: a concurrent `uv run` rebuilds the project with maturin,
+      # which relinks target/release/noprim out from under a long parity run.
+      candidate="$(mktemp -d)/noprim"
+      cp "$workspaceRoot/target/release/noprim" "$candidate"
       cd "$workspaceRoot"
-      uv run python parity/run.py --candidate target/release/noprim --corpus
+      uv run python parity/run.py --candidate "$candidate" --corpus
     inputs:
       - '@group(sources)'
       - '@group(manifests)'
