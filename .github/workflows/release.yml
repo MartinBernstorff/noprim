@@ -15,18 +15,21 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write # push the tag and create the GitHub Release
-      id-token: write # mandatory for PyPI trusted publishing
     # Under workflow_run, github.ref is always the default branch regardless of
     # what triggered the run, so head_branch is the only honest guard.
     if: >-
       github.event_name == 'workflow_dispatch'
       || (github.event.workflow_run.conclusion == 'success'
           && github.event.workflow_run.head_branch == 'main')
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0 # hatch-vcs and semantic-release both resolve versions from tag history
+          fetch-depth: 0 # semantic-release resolves the next version from tag history
 
       - name: Python Semantic Release
         id: release
@@ -37,17 +40,87 @@ jobs:
           commit: false
           changelog: false
 
-      - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
-        if: steps.release.outputs.released == 'true'
+  # The wheel carries a native binary, so there is one per platform. Windows is
+  # absent: the port reproduces POSIX pathlib, and has no WindowsPath behaviour yet.
+  wheels:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    name: wheel (${{ matrix.target }}, ${{ matrix.manylinux }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - { runner: ubuntu-latest, target: x86_64, manylinux: auto }
+          - { runner: ubuntu-latest, target: aarch64, manylinux: auto }
+          - { runner: ubuntu-latest, target: x86_64, manylinux: musllinux_1_2 }
+          - { runner: ubuntu-latest, target: aarch64, manylinux: musllinux_1_2 }
+          - { runner: macos-latest, target: x86_64, manylinux: 'off' }
+          - { runner: macos-latest, target: aarch64, manylinux: 'off' }
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          auto-install: true
+          ref: ${{ needs.release.outputs.tag }}
 
-      # Runs after the tag exists, so hatch-vcs stamps the released version
-      # rather than a dev version derived from the previous tag.
-      - name: Build distributions
-        if: steps.release.outputs.released == 'true'
-        run: uv build --out-dir dist
+      - name: Stamp the released version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: .github/scripts/stamp-version.sh "$VERSION"
+
+      - name: Build wheel
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux }}
+          args: --release --locked --out dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: wheel-${{ matrix.runner }}-${{ matrix.target }}-${{ matrix.manylinux }}
+          path: dist/*.whl
+          if-no-files-found: error
+
+  sdist:
+    needs: release
+    if: needs.release.outputs.released == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Stamp the released version
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+        run: .github/scripts/stamp-version.sh "$VERSION"
+
+      - name: Build sdist
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          command: sdist
+          args: --out dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdist
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [release, wheels, sdist]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      id-token: write # mandatory for PyPI trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
 
       - name: Publish package distributions to PyPI
         uses: pypa/gh-action-pypi-publish@dc37677b2e1c63e2034f94d8a5b11f265b73ba33 # v1.14.2
-        if: steps.release.outputs.released == 'true'

@@ -1,5 +1,13 @@
 [pytest]
 testpaths = ["packages", "docs-support"]
+# The wheel ships only noprim_types beside the Rust binary, so the Python reference
+# implementation is importable from its source tree rather than from the venv.
+pythonpath = [
+    "packages/noprim-types/src",
+    "packages/noprim-core/src",
+    "packages/noprim-io/src",
+    "packages/noprim-cli/src",
+]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]

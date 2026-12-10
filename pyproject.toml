@@ -2,54 +2,60 @@
 name = "noprim"
 dynamic = ["version"]
 requires-python = ">=3.11"
-dependencies = [
-    "typer>=0.15",
-    "pydantic>=2.11",
-    "iterpy>=1.15",
-    "pathspec>=0.12",
-    "pydantic-settings>=2.15",
-    "typing-extensions>=4.12",
-]
+# The CLI is a Rust binary; this is what `noprim_types`, the one importable module,
+# needs at runtime.
+dependencies = ["pydantic>=2.11"]
 
-[project.scripts]
-noprim = "noprim_cli.main:app"
-
-# hatchling, not uv_build: uv_build's module-root is a single directory and
-# cannot gather the module dirs under packages/*/src into one wheel.
+# maturin, so the wheel carries the Rust binary from crates/noprim as the `noprim`
+# script, beside the pure-Python noprim_types. The version is Cargo's, which the
+# release workflow stamps from the tag before building.
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
 
-[tool.hatch.version]
-source = "vcs"
-# A clone without tags (a fresh fork, or before the first release) would
-# otherwise fail the build outright rather than produce a placeholder version.
-fallback-version = "0.0.0"
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/noprim/Cargo.toml"
+python-source = "packages/noprim-types/src"
+module-name = "noprim_types"
+# Tests live beside the code, so they would otherwise ship to every user.
+exclude = ["packages/noprim-types/src/noprim_types/test_*.py"]
 
 [tool.semantic_release]
 tag_format = "v{version}"
 # Below 1.0.0 a breaking change is a minor bump, not a major one.
 allow_zero_version = true
 major_on_zero = false
-# The release workflow runs `uv build` itself, so that the published artifact is
-# the same one `moon run root:smoke` exercises.
+# The release workflow builds one wheel per platform with maturin-action, after
+# stamping the tag's version into the crate.
 build = false
 
-[tool.hatch.build.targets.wheel]
-packages = [
-    "packages/noprim-types/src/noprim_types",
-    "packages/noprim-core/src/noprim_core",
-    "packages/noprim-io/src/noprim_io",
-    "packages/noprim-cli/src/noprim_cli",
+[tool.uv]
+# uv only rebuilds the project when a cache key changes, and by default that is the
+# manifest alone, so an edit to the Rust would leave a stale `noprim` in the venv.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "Cargo.toml" },
+    { file = "Cargo.lock" },
+    { file = "rust-toolchain.toml" },
+    { file = "crates/noprim/Cargo.toml" },
+    { file = "crates/noprim/src/**/*.rs" },
+    { file = "packages/noprim-types/src/**/*.py" },
 ]
-# Tests live beside the code, so they would otherwise ship to every user.
-exclude = ["test_*.py"]
 
 [tool.uv.workspace]
 members = ["packages/*"]
 
 [dependency-groups]
 dev = [
+    # The Python implementation is no longer shipped, but it is still the reference
+    # the Rust port is held to by parity/, and its tests still run.
+    "typer>=0.15",
+    "iterpy>=1.15",
+    "pathspec>=0.12",
+    "pydantic-settings>=2.15",
+    "typing-extensions>=4.12",
+    "maturin>=1.9,<2",
     "pytest>=9",
     "pytest-xdist>=3",
     "pytest-randomly>=4",

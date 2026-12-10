@@ -51,7 +51,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 SCENARIOS = HERE / "scenarios"
 FIXTURES = HERE / "fixtures.toml"
-DEFAULT_REFERENCE = REPO / ".venv" / "bin" / "noprim"
+DEFAULT_REFERENCE = REPO / "parity" / "reference" / "noprim"
 DEFAULT_CORPUS = REPO / ".venv" / "lib" / "python3.13" / "site-packages"
 
 # pretty_duration in noprim_cli.render: whole milliseconds below a second, else
@@ -743,7 +743,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--reference",
         default=str(DEFAULT_REFERENCE),
-        help="the reference command (shell-split); default: the repo venv's noprim",
+        help="the reference command (shell-split); default: the Python CLI from source",
     )
     parser.add_argument(
         "-k",
