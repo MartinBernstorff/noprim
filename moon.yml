@@ -53,6 +53,14 @@ tasks:
       - '@group(manifests)'
       - 'tach.toml'
 
+  # Every crate must inherit the workspace lint policy; one that does not would build
+  # under rustc's and clippy's defaults without anything failing.
+  rust-policy:
+    script: 'scripts/check-policy.sh'
+    inputs:
+      - 'scripts/check-policy.sh'
+      - 'crates/*/Cargo.toml'
+
   actionlint:
     script: 'uv run actionlint'
     inputs:

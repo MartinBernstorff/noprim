@@ -271,6 +271,8 @@ Always run tasks through moon, never the tool directly: `moon run :test`, not `p
 | `moon run root:docs-check` | the same render, writing nothing, failing on any difference |
 | `moon run noprim-rs:test` | cargo test, for the Rust port |
 | `moon run noprim-rs:lint` | cargo clippy with warnings denied |
+| `moon run noprim-rs:doc` | cargo doc with warnings denied, so the rustdoc lints run |
+| `moon run root:rust-policy` | fails if a crate under `crates/` lacks `[lints] workspace = true` |
 | `moon run noprim-rs:format-check` | cargo fmt --check |
 | `moon run noprim-rs:parity` | both CLIs over every scenario in `parity/`, diffed |
 | `moon run noprim-rs:parity-corpus` | both CLIs over every installed package, diffed |
@@ -334,6 +336,12 @@ rerun one after a dependency bump.
 `.python-version`, `.prototools` and `.moon/toolchains.yml` pin the same `3.13.x` the
 fixtures were generated with. Bumping it means regenerating the fixtures and rerunning
 parity.
+
+**The lint policy is the root `Cargo.toml` and `clippy.toml`; do not edit either.** Every
+rustc, rustdoc and clippy group is denied, `restriction` included, and every crate inherits
+it through `[lints] workspace = true`. Fix the code rather than silencing a lint; where one
+truly cannot be met, put the narrowest `#[expect(clippy::x, reason = "...")]` on the item
+(`allow` is itself denied). Generated files are fixed in their generator.
 
 `parity/run.py` is the acceptance test: it runs both CLIs in twin temp trees and diffs
 everything. The Python CLI processes files in hash-random order, so the harness sorts

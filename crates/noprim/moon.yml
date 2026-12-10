@@ -15,6 +15,7 @@ fileGroups:
     - '/Cargo.toml'
     - '/Cargo.lock'
     - '/rust-toolchain.toml'
+    - '/clippy.toml'
   # The Python implementation is the reference the port is held to, so a change on
   # either side has to re-run the comparison.
   reference:
@@ -40,6 +41,15 @@ tasks:
 
   lint:
     script: 'cargo clippy --release --all-targets --locked -- -D warnings'
+    inputs:
+      - '@group(sources)'
+      - '@group(manifests)'
+
+  # rustdoc's lints only fire when rustdoc runs, so clippy alone leaves them unchecked.
+  doc:
+    script: 'cargo doc --no-deps --locked'
+    env:
+      RUSTDOCFLAGS: '-D warnings'
     inputs:
       - '@group(sources)'
       - '@group(manifests)'
