@@ -308,9 +308,10 @@ Rust port's oracle corpora and `parity/` are the things `:noprim` excludes. `scr
 example claims, and pins the elapsed time — the only part of a run that is not a claim
 about behaviour.
 
-documator is not a dev dependency: it requires Python 3.14 and this package supports
-3.13. It runs through `uvx`, pinned to a revision by the `DOCUMATOR` env in `moon.yml`
-— one line, so both tasks move together when it is bumped.
+documator is a Rust CLI without releases, and needs a newer Rust than this repository
+pins. `docs-support/scripts/documator.sh` builds it on first use, which takes a minute or
+two, and keeps it in `~/.cache/documator`. The script pins the revision, so both tasks
+move together when it is bumped.
 
 ## Rust port
 

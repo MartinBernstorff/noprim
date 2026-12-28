@@ -26,12 +26,6 @@ fileGroups:
     - 'docs-templates/**/*'
     - 'docs-support/**/*'
 
-# documator requires Python 3.14 and this package supports 3.13, so it cannot be a dev
-# dependency. Pinned to a rev because an unpinned default branch would let a change over
-# there break a build over here with no commit to point at; bumping it is this one line.
-env:
-  DOCUMATOR: 'git+https://github.com/MartinBernstorff/documator@5ff3ee094493af8fe6c2b5bfe0431a13b88a1f9e'
-
 tasks:
   # Boundaries span packages, so this cannot live in a single package.
   modularity:
@@ -174,7 +168,7 @@ tasks:
       - 'pytest.toml'
 
   docs:
-    script: 'uvx --from "$DOCUMATOR" documator --quiet render docs-templates .'
+    script: 'docs-support/scripts/documator.sh --quiet render docs-templates .'
     inputs:
       - '@group(templates)'
       - '@group(sources)'
@@ -190,7 +184,7 @@ tasks:
   # Reports a document that is stale, missing, or orphaned by a deleted template, and
   # writes none of them.
   docs-check:
-    script: 'uvx --from "$DOCUMATOR" documator --quiet render --check docs-templates .'
+    script: 'docs-support/scripts/documator.sh --quiet render --check docs-templates .'
     inputs:
       - '@group(templates)'
       - '@group(sources)'

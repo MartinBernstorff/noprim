@@ -27,6 +27,11 @@ jobs:
         with:
           # Each shard compiles for different tasks, so keep their caches apart.
           key: shard-${{ matrix.shard }}
+      # root:docs-check builds documator from source if it is not here.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/documator
+          key: documator-${{ runner.os }}-${{ hashFiles('docs-support/scripts/documator.sh') }}
       - uses: moonrepo/setup-toolchain@261c62cb5b0f580c7be7c8cd0f023a2e96756095 # v0.6.4
         with:
           auto-install: true
